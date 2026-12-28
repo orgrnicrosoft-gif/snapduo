@@ -17,6 +17,7 @@ interface CameraViewProps {
   partner: Profile | null;
   streak: StreakState | null;
   active: boolean;
+  storyMode?: boolean;
   onCapture: (draft: CapturedDraft) => void;
   onOpenProfile: () => void;
   onOpenChat: () => void;
@@ -31,6 +32,7 @@ export function CameraView({
   partner,
   streak,
   active,
+  storyMode = false,
   onCapture,
   onOpenProfile,
   onOpenChat,
@@ -353,6 +355,13 @@ export function CameraView({
           </button>
         </div>
       </div>
+
+      {/* Story Mode Indicator */}
+      {storyMode && !recording && (
+        <div className="absolute top-[calc(var(--safe-top)+66px)] left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-full bg-[#9B51E0] text-white text-[11px] font-extrabold shadow-lg z-20 pointer-events-none">
+          Posting to My Story
+        </div>
+      )}
 
       {/* Recording Timer Pill */}
       {recording && (

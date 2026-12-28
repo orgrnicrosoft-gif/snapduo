@@ -29,6 +29,7 @@ interface Stroke {
 interface SnapEditorProps {
   draft: CapturedDraft;
   partner: Profile | null;
+  defaultTarget?: 'snap' | 'story';
   onDiscard: () => void;
   onSendSnap: (blob: Blob, timer: number, caption: string) => Promise<void>;
   onPostStory: (blob: Blob, caption: string) => Promise<void>;
@@ -38,6 +39,7 @@ interface SnapEditorProps {
 export function SnapEditor({
   draft,
   partner,
+  defaultTarget = 'snap',
   onDiscard,
   onSendSnap,
   onPostStory,
@@ -474,29 +476,55 @@ export function SnapEditor({
           <span className="text-[10px] font-bold">{busy === 'save' ? 'Saving' : 'Save'}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => handleAction('story')}
-          disabled={busy !== null}
-          className="flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl bg-zinc-900 text-[#9B51E0] active:scale-95 transition disabled:opacity-50"
-        >
-          <Sparkles className="w-5 h-5" />
-          <span className="text-[10px] font-bold">{busy === 'story' ? 'Posting' : 'Story'}</span>
-        </button>
+        {defaultTarget === 'story' ? (
+          <>
+            <button
+              type="button"
+              onClick={() => handleAction('send')}
+              disabled={busy !== null || !partner}
+              className="flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl bg-zinc-900 text-[#FFFC00] active:scale-95 transition disabled:opacity-50"
+            >
+              <Send className="w-5 h-5" />
+              <span className="text-[10px] font-bold">{busy === 'send' ? 'Sending' : 'Snap'}</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleAction('send')}
-          disabled={busy !== null || !partner}
-          className="flex-1 flex items-center justify-center gap-2 py-3 rounded-full bg-[#FFFC00] text-black font-extrabold text-sm shadow-lg active:scale-[0.98] transition disabled:opacity-50"
-        >
-          <Send className="w-4 h-4 fill-black" />
-          {busy === 'send'
-            ? 'Sending...'
-            : partner
-            ? `Send to ${partner.display_name}`
-            : 'Waiting for sister'}
-        </button>
+            <button
+              type="button"
+              onClick={() => handleAction('story')}
+              disabled={busy !== null}
+              className="flex-1 flex items-center justify-center gap-2 py-3 rounded-full bg-[#9B51E0] text-white font-extrabold text-sm shadow-lg active:scale-[0.98] transition disabled:opacity-50"
+            >
+              <Sparkles className="w-4 h-4" />
+              {busy === 'story' ? 'Posting Story...' : 'Post to My Story'}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => handleAction('story')}
+              disabled={busy !== null}
+              className="flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl bg-zinc-900 text-[#9B51E0] active:scale-95 transition disabled:opacity-50"
+            >
+              <Sparkles className="w-5 h-5" />
+              <span className="text-[10px] font-bold">{busy === 'story' ? 'Posting' : 'Story'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleAction('send')}
+              disabled={busy !== null || !partner}
+              className="flex-1 flex items-center justify-center gap-2 py-3 rounded-full bg-[#FFFC00] text-black font-extrabold text-sm shadow-lg active:scale-[0.98] transition disabled:opacity-50"
+            >
+              <Send className="w-4 h-4 fill-black" />
+              {busy === 'send'
+                ? 'Sending...'
+                : partner
+                ? `Send to ${partner.display_name}`
+                : 'Waiting for sister'}
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

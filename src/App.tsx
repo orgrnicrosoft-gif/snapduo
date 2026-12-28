@@ -80,6 +80,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<TabKey>('camera');
   const [draft, setDraft] = useState<CapturedDraft | null>(null);
+  const [storyMode, setStoryMode] = useState(false);
   const [viewingQueue, setViewingQueue] = useState<{ msgs: Message[]; index: number; isReplay: boolean } | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -374,6 +375,7 @@ export default function App() {
   const discardDraft = () => {
     if (draft?.previewUrl) URL.revokeObjectURL(draft.previewUrl);
     setDraft(null);
+    setStoryMode(false);
   };
 
   // ============================================================
@@ -646,6 +648,7 @@ export default function App() {
             partner={partner}
             streak={streak}
             active={activeTab === 'camera' && !draft && !viewingQueue && !showProfile}
+            storyMode={storyMode}
             onCapture={setDraft}
             onOpenProfile={() => setShowProfile(true)}
             onOpenChat={() => setActiveTab('chat')}
@@ -657,7 +660,10 @@ export default function App() {
             me={me}
             partner={partner}
             stories={stories}
-            onAddStory={() => setActiveTab('camera')}
+            onAddStory={() => {
+              setStoryMode(true);
+              setActiveTab('camera');
+            }}
             onMarkViewed={async (story) => {
               await updateStory(story.id, { viewed_by_partner_at: new Date().toISOString() });
               await refreshAll(me.id);
@@ -698,6 +704,7 @@ export default function App() {
             <SnapEditor
               draft={draft}
               partner={partner}
+              defaultTarget={storyMode ? 'story' : 'snap'}
               onDiscard={discardDraft}
               onSendSnap={handleSendSnap}
               onPostStory={handlePostStory}
@@ -773,7 +780,10 @@ export default function App() {
       {!draft && !viewingQueue && (
         <BottomNav
           activeTab={activeTab}
-          onChange={setActiveTab}
+          onChange={(tab) => {
+            setStoryMode(false);
+            setActiveTab(tab);
+          }}
           unreadCount={unreadCount}
           hasUnseenStory={hasUnseenStory}
         />
