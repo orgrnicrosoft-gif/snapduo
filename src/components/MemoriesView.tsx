@@ -25,7 +25,15 @@ interface MemoriesViewProps {
 function MemoryThumb({ item }: { item: MemoryItem }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    resolveMediaUrl(item.media_path).then(setUrl);
+    let alive = true;
+    resolveMediaUrl(item.media_path)
+      .then((resolved) => {
+        if (alive) setUrl(resolved);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, [item.media_path]);
 
   if (!url) return <div className="w-full h-full bg-zinc-800 animate-pulse" />;
@@ -54,8 +62,16 @@ export function MemoriesView({
       setActiveUrl(null);
       return;
     }
-    resolveMediaUrl(activeItem.media_path).then(setActiveUrl);
-  }, [activeItem]);
+    let alive = true;
+    resolveMediaUrl(activeItem.media_path)
+      .then((resolved) => {
+        if (alive) setActiveUrl(resolved);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeItem?.id, activeItem?.media_path]);
 
   const filtered = memories.filter((m) => {
     if (filter === 'photos') return m.media_type === 'photo';
@@ -165,9 +181,15 @@ export function MemoriesView({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  onToggleFavorite(activeItem);
-                  setActiveItem({ ...activeItem, favorite: !activeItem.favorite });
+                onClick={async () => {
+                  const prev = activeItem;
+                  const nextFav = !prev.favorite;
+                  setActiveItem({ ...prev, favorite: nextFav });
+                  try {
+                    await onToggleFavorite(prev);
+                  } catch {
+                    setActiveItem(prev);
+                  }
                 }}
                 className="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-white"
                 aria-label="Favorite"

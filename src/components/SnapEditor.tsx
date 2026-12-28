@@ -156,18 +156,38 @@ export function SnapEditor({
       ctx.fillText(s.emoji, (s.x / 100) * outW, (s.y / 100) * outH);
     }
 
-    // Draw classic Snapchat translucent caption bar
+    // Draw classic Snapchat translucent caption bar with word wrapping so long text never clips
     if (caption.trim()) {
+      const fontSize = Math.max(24, Math.round((stageRect ? 18 / stageRect.height : 0.025) * outH));
+      ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      const maxWidth = outW * 0.88;
+      const words = caption.trim().split(/\s+/);
+      const lines: string[] = [];
+      let line = '';
+      for (const word of words) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width > maxWidth && line) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = test;
+        }
+      }
+      if (line) lines.push(line);
+
+      const lineHeight = fontSize * 1.3;
+      const padY = Math.max(18, fontSize * 0.55);
+      const barH = Math.max(54, lines.length * lineHeight + padY * 2);
       const cy = (captionY / 100) * outH;
-      const barH = Math.max(54, outH * 0.068);
       ctx.fillStyle = 'rgba(0,0,0,0.58)';
       ctx.fillRect(0, cy - barH / 2, outW, barH);
       ctx.fillStyle = '#FFFFFF';
-      const fontSize = Math.round((stageRect ? 18 / stageRect.height : 0.025) * outH);
-      ctx.font = `600 ${Math.max(24, fontSize)}px -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(caption.trim(), outW / 2, cy);
+      const startY = cy - ((lines.length - 1) * lineHeight) / 2;
+      lines.forEach((l, i) => {
+        ctx.fillText(l, outW / 2, startY + i * lineHeight, maxWidth);
+      });
     }
 
     return new Promise<Blob>((resolve, reject) => {
@@ -283,6 +303,7 @@ export function SnapEditor({
             {caption && (
               <button
                 type="button"
+                onPointerDown={(e) => e.preventDefault()}
                 onClick={() => setCaption('')}
                 className="text-white/60"
                 aria-label="Clear caption"

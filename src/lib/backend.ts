@@ -74,9 +74,14 @@ function currentMonth(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
+function currentLocalDateIST(date: Date): string {
+  // Always compute streak day in Asia/Kolkata (IST) instead of UTC
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date);
+}
+
 function computeNextStreak(prev: StreakState, senderId: string, partnerId: string | null): StreakState {
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const today = currentLocalDateIST(now);
   const month = currentMonth();
   const restoresLeft = prev.restore_month === month ? prev.restores_left : 1;
 
@@ -626,10 +631,12 @@ export async function fetchMessages(): Promise<Message[]> {
     const { data, error } = await supabase
       .from('messages')
       .select('*')
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: false })
       .limit(200);
     if (error) throw error;
-    return ((data || []) as Message[]).filter((m) => !m.expires_at || m.expires_at > nowIso);
+    return ((data || []) as Message[])
+      .reverse()
+      .filter((m) => !m.expires_at || m.expires_at > nowIso);
   }
   return loadLocalState().messages.filter((m) => !m.expires_at || m.expires_at > nowIso);
 }
@@ -827,6 +834,19 @@ export async function fetchStories(): Promise<Story[]> {
   return loadLocalState().stories.filter((s) => s.expires_at > nowIso);
 }
 
+function blobExt(blob: Blob, mediaType: 'photo' | 'video'): string {
+  const mime = (blob.type || '').toLowerCase();
+  if (mediaType === 'video') {
+    if (mime.includes('mp4')) return 'mp4';
+    if (mime.includes('quicktime') || mime.includes('mov')) return 'mov';
+    return 'webm';
+  }
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('gif')) return 'gif';
+  return 'jpg';
+}
+
 export async function postStory(
   authorId: string,
   mediaType: 'photo' | 'video',
@@ -834,7 +854,7 @@ export async function postStory(
   caption?: string,
   duration = 5
 ): Promise<Story> {
-  const ext = mediaType === 'video' ? 'webm' : 'jpg';
+  const ext = blobExt(blob, mediaType);
   const mediaPath = await uploadMedia(blob, 'stories', ext);
   const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
 
@@ -945,7 +965,7 @@ export async function saveMemory(
   caption?: string,
   myEyesOnly = false
 ): Promise<MemoryItem> {
-  const ext = mediaType === 'video' ? 'webm' : 'jpg';
+  const ext = blobExt(blob, mediaType);
   const mediaPath = await uploadMedia(blob, 'memories', ext);
 
   if (isSqliteMode) {

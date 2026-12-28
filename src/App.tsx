@@ -51,6 +51,19 @@ import { MemoriesView } from './components/MemoriesView';
 import { MapView } from './components/MapView';
 import { ProfileSheet } from './components/ProfileSheet';
 
+function inferMediaExt(blob: Blob, isVideo: boolean): string {
+  const mime = (blob.type || '').toLowerCase();
+  if (isVideo) {
+    if (mime.includes('mp4')) return 'mp4';
+    if (mime.includes('quicktime') || mime.includes('mov')) return 'mov';
+    return 'webm';
+  }
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('gif')) return 'gif';
+  return 'jpg';
+}
+
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [myId, setMyId] = useState<string | null>(null);
@@ -69,7 +82,8 @@ export default function App() {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [liveLocActive, setLiveLocActive] = useState(false);
 
-  const prevMsgCountRef = useRef<number>(0);
+  const lastSeenMsgIdRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const lastLocWriteRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
 
   const me = useMemo(() => profiles.find((p) => p.id === myId) || null, [profiles, myId]);
@@ -88,7 +102,11 @@ export default function App() {
 
   const showToast = useCallback((text: string) => {
     setToast(text);
-    window.setTimeout(() => setToast(null), 2200);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2200);
   }, []);
 
   const refreshAll = useCallback(async (uid: string) => {
@@ -117,7 +135,7 @@ export default function App() {
         setDraft(null);
         setViewingSnap(null);
         setShowProfile(false);
-        prevMsgCountRef.current = 0;
+        lastSeenMsgIdRef.current = null;
         setAuthNotice('This account was opened on another tab or device. Only 1 active session is allowed.');
         return;
       }
@@ -129,10 +147,10 @@ export default function App() {
     if (msgsRes.status === 'fulfilled') {
       const msgs = msgsRes.value;
       setMessages(msgs);
-      // Gentle alert when a new incoming message arrives
-      if (prevMsgCountRef.current > 0 && msgs.length > prevMsgCountRef.current) {
-        const newest = msgs[msgs.length - 1];
-        if (newest && newest.sender_id !== uid) {
+      const newest = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+      // Track newest message ID instead of count so alerts fire even if an old message expired
+      if (lastSeenMsgIdRef.current !== null && newest && newest.id !== lastSeenMsgIdRef.current) {
+        if (newest.sender_id !== uid) {
           const mine = profsRes.status === 'fulfilled' ? profsRes.value.find((p) => p.id === uid) : null;
           playUiSound('receive', mine?.sound_enabled ?? true);
           if (newest.kind === 'snap_photo' || newest.kind === 'snap_video') {
@@ -140,7 +158,7 @@ export default function App() {
           }
         }
       }
-      prevMsgCountRef.current = msgs.length;
+      lastSeenMsgIdRef.current = newest ? newest.id : '';
     } else {
       console.error('[sync] messages failed:', msgsRes.reason);
     }
@@ -272,19 +290,19 @@ export default function App() {
         .catch(() => {});
     };
 
-    const grabLatest = () => {
+    const grabLatest = (force: boolean) => {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           if (cancelled) return;
           setLiveLocActive(true);
-          saveLocation(pos.coords.latitude, pos.coords.longitude, true);
+          saveLocation(pos.coords.latitude, pos.coords.longitude, force);
         },
         () => {},
         { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
       );
     };
 
-    grabLatest();
+    grabLatest(true);
 
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
@@ -300,7 +318,7 @@ export default function App() {
 
     const onResume = () => {
       if (document.visibilityState === 'visible') {
-        grabLatest();
+        grabLatest(false);
       }
     };
     window.addEventListener('online', onResume);
@@ -355,7 +373,7 @@ export default function App() {
     setStreak(null);
     setDraft(null);
     setViewingSnap(null);
-    prevMsgCountRef.current = 0;
+    lastSeenMsgIdRef.current = null;
   };
 
   const handleSwitchDemoPartner = async () => {
@@ -368,7 +386,7 @@ export default function App() {
       setShowProfile(false);
       setDraft(null);
       setViewingSnap(null);
-      prevMsgCountRef.current = 0;
+      lastSeenMsgIdRef.current = null;
       setMyId(partner.id);
       await refreshAll(partner.id);
       showToast(`Switched to ${partner.display_name}`);
@@ -388,7 +406,7 @@ export default function App() {
       receiverId: partner.id,
       kind: isVideo ? 'snap_video' : 'snap_photo',
       mediaBlob: blob,
-      mediaExt: isVideo ? 'webm' : 'jpg',
+      mediaExt: inferMediaExt(blob, isVideo),
       mediaDuration: draft.duration ?? null,
       snapTimer: timer,
       caption: caption || null,

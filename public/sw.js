@@ -22,6 +22,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // Never cache API calls or SSE event streams (SQLite mode)
+  if (url.pathname.includes('/api/')) return;
 
   event.respondWith(
     fetch(request)

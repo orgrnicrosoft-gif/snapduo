@@ -25,7 +25,15 @@ interface StoriesViewProps {
 function StoryThumb({ story }: { story: Story }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    resolveMediaUrl(story.media_path).then(setUrl);
+    let alive = true;
+    resolveMediaUrl(story.media_path)
+      .then((resolved) => {
+        if (alive) setUrl(resolved);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, [story.media_path]);
 
   if (!url) {
@@ -65,12 +73,20 @@ export function StoriesView({
       setViewerUrl(null);
       return;
     }
+    let alive = true;
     setProgress(0);
     setViewerUrl(null);
-    resolveMediaUrl(activeStory.media_path).then(setViewerUrl);
+    resolveMediaUrl(activeStory.media_path)
+      .then((resolved) => {
+        if (alive) setViewerUrl(resolved);
+      })
+      .catch(() => {});
     if (activeStory.author_id !== me.id && !activeStory.viewed_by_partner_at) {
       onMarkViewed(activeStory);
     }
+    return () => {
+      alive = false;
+    };
   }, [activeStory?.id]);
 
   useEffect(() => {
@@ -78,21 +94,21 @@ export function StoriesView({
     const dur = (activeStory.duration || 5) * 1000;
     const tick = 60;
     const id = window.setInterval(() => {
-      setProgress((prev) => {
-        const next = prev + (tick / dur) * 100;
-        if (next >= 100) {
-          if (viewerQueue && viewerIndex < viewerQueue.length - 1) {
-            setViewerIndex((i) => i + 1);
-          } else {
-            setViewerQueue(null);
-          }
-          return 100;
-        }
-        return next;
-      });
+      setProgress((prev) => Math.min(100, prev + (tick / dur) * 100));
     }, tick);
     return () => window.clearInterval(id);
-  }, [activeStory, paused, viewerIndex, viewerQueue, viewerUrl]);
+  }, [activeStory, paused, viewerUrl]);
+
+  // Advance story outside setState updater to prevent StrictMode double-skip
+  useEffect(() => {
+    if (!activeStory || !viewerUrl || progress < 100) return;
+    if (viewerQueue && viewerIndex < viewerQueue.length - 1) {
+      setProgress(0);
+      setViewerIndex((i) => i + 1);
+    } else {
+      setViewerQueue(null);
+    }
+  }, [activeStory, progress, viewerIndex, viewerQueue, viewerUrl]);
 
   const openQueue = (queue: Story[]) => {
     if (queue.length === 0) return;

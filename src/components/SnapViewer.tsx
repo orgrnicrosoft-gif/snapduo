@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bookmark, Check, RotateCcw, X } from 'lucide-react';
 import type { Message, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
@@ -32,6 +32,8 @@ export function SnapViewer({
   const [saving, setSaving] = useState(false);
   const [savedNow, setSavedNow] = useState(false);
 
+  const closedRef = useRef(false);
+  const noticeTimerRef = useRef<number | null>(null);
   const isVideo = message.kind === 'snap_video';
   const totalSec = message.snap_timer === 0 ? 0 : message.snap_timer || (isVideo ? message.media_duration || 10 : 5);
 
@@ -56,19 +58,21 @@ export function SnapViewer({
   // Timer countdown for timed snaps
   useEffect(() => {
     if (loading || !url || totalSec === 0 || paused) return;
+    closedRef.current = false;
     const interval = window.setInterval(() => {
-      setElapsed((prev) => {
-        const next = prev + 0.1;
-        if (next >= totalSec) {
-          window.clearInterval(interval);
-          onClose(true);
-          return totalSec;
-        }
-        return next;
-      });
+      setElapsed((prev) => Math.min(totalSec, prev + 0.1));
     }, 100);
     return () => window.clearInterval(interval);
-  }, [loading, onClose, paused, totalSec, url]);
+  }, [loading, paused, totalSec, url]);
+
+  // Close outside setState updater to avoid React StrictMode warnings/double-close
+  useEffect(() => {
+    if (loading || !url || totalSec === 0 || closedRef.current) return;
+    if (elapsed >= totalSec) {
+      closedRef.current = true;
+      onClose(true);
+    }
+  }, [elapsed, loading, onClose, totalSec, url]);
 
   // Best-effort screenshot alert (PrintScreen, Mac screenshot shortcuts, or sudden window hide)
   useEffect(() => {
@@ -76,7 +80,8 @@ export function SnapViewer({
       setScreenshotNotice(true);
       playUiSound('alert', soundEnabled);
       onScreenshotAlert(message);
-      setTimeout(() => setScreenshotNotice(false), 2600);
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = window.setTimeout(() => setScreenshotNotice(false), 2600);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -99,6 +104,10 @@ export function SnapViewer({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('visibilitychange', onVis);
+      if (noticeTimerRef.current) {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
     };
   }, [message, onScreenshotAlert, soundEnabled]);
 

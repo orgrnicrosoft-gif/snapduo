@@ -454,7 +454,8 @@ def row_to_streak(row: sqlite3.Row) -> dict:
 
 def compute_next_streak(prev: dict, sender_id: str, partner_id: str | None) -> dict:
     now = now_utc()
-    today = now.strftime("%Y-%m-%d")
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    today = now.astimezone(ist_tz).strftime("%Y-%m-%d")
     month = current_month()
     restores_left = prev["restores_left"] if prev.get("restore_month") == month else 1
 
@@ -641,12 +642,12 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
                         SELECT * FROM messages
                         WHERE (sender_id = ? OR receiver_id = ?)
                           AND (expires_at IS NULL OR expires_at > ?)
-                        ORDER BY created_at ASC
+                        ORDER BY created_at DESC
                         LIMIT 200
                         """,
                         (user["id"], user["id"], ts),
                     ).fetchall()
-                    return self.send_json(HTTPStatus.OK, {"messages": [row_to_message(r) for r in rows]})
+                    return self.send_json(HTTPStatus.OK, {"messages": [row_to_message(r) for r in reversed(rows)]})
                 finally:
                     conn.close()
 
@@ -1241,6 +1242,8 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
                     )
                 created = row_to_message(conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone())
                 conn.commit()
+            except sqlite3.IntegrityError as err:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid message payload: {err}"})
             finally:
                 conn.close()
 
