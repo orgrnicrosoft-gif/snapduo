@@ -90,14 +90,18 @@ export default function App() {
   }, []);
 
   const refreshAll = useCallback(async (uid: string) => {
-    try {
-      const [profs, msgs, strs, mems, stk] = await Promise.all([
-        fetchAllProfiles(),
-        fetchMessages(),
-        fetchStories(),
-        fetchMemories(uid),
-        fetchStreak(),
-      ]);
+    const results = await Promise.allSettled([
+      fetchAllProfiles(),
+      fetchMessages(),
+      fetchStories(),
+      fetchMemories(uid),
+      fetchStreak(),
+    ]);
+
+    const [profsRes, msgsRes, strsRes, memsRes, stkRes] = results;
+
+    if (profsRes.status === 'fulfilled') {
+      const profs = profsRes.value;
       const mine = profs.find((p) => p.id === uid);
       // Enforce single tab / single device: boot out if another session replaced ours
       if (mine?.active_session_id && mine.active_session_id !== TAB_SESSION_ID) {
@@ -115,17 +119,19 @@ export default function App() {
         setAuthNotice('This account was opened on another tab or device. Only 1 active session is allowed.');
         return;
       }
-
       setProfiles(profs);
-      setMessages(msgs);
-      setStories(strs);
-      setMemories(mems);
-      setStreak(stk);
+    } else {
+      console.error('[sync] profiles failed:', profsRes.reason);
+    }
 
+    if (msgsRes.status === 'fulfilled') {
+      const msgs = msgsRes.value;
+      setMessages(msgs);
       // Gentle alert when a new incoming message arrives
       if (prevMsgCountRef.current > 0 && msgs.length > prevMsgCountRef.current) {
         const newest = msgs[msgs.length - 1];
         if (newest && newest.sender_id !== uid) {
+          const mine = profsRes.status === 'fulfilled' ? profsRes.value.find((p) => p.id === uid) : null;
           playUiSound('receive', mine?.sound_enabled ?? true);
           if (newest.kind === 'snap_photo' || newest.kind === 'snap_video') {
             showToast('New Snap received!');
@@ -133,8 +139,26 @@ export default function App() {
         }
       }
       prevMsgCountRef.current = msgs.length;
-    } catch {
-      // Keep UI responsive during transient network glitches
+    } else {
+      console.error('[sync] messages failed:', msgsRes.reason);
+    }
+
+    if (strsRes.status === 'fulfilled') {
+      setStories(strsRes.value);
+    } else {
+      console.error('[sync] stories failed:', strsRes.reason);
+    }
+
+    if (memsRes.status === 'fulfilled') {
+      setMemories(memsRes.value);
+    } else {
+      console.error('[sync] memories failed:', memsRes.reason);
+    }
+
+    if (stkRes.status === 'fulfilled') {
+      setStreak(stkRes.value);
+    } else {
+      console.error('[sync] streak failed:', stkRes.reason);
     }
   }, [showToast]);
 
@@ -161,7 +185,7 @@ export default function App() {
       .finally(() => setBooting(false));
   }, [refreshAll]);
 
-  // Realtime subscriptions + presence heartbeat
+  // Realtime subscriptions + fallback polling + presence heartbeat
   useEffect(() => {
     if (!myId) return;
     const unsubscribe = subscribeRealtime(
@@ -170,6 +194,22 @@ export default function App() {
       },
       () => {}
     );
+
+    // Safety poll every 4s while tab is visible (guarantees instant sync even if WebSocket drops or publication isn't enabled)
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshAll(myId);
+      }
+    }, 4_000);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshAll(myId);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('online', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
 
     const heartbeat = window.setInterval(() => {
       sendHeartbeat(myId)
@@ -191,7 +231,11 @@ export default function App() {
 
     return () => {
       unsubscribe();
+      window.clearInterval(poll);
       window.clearInterval(heartbeat);
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('online', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
     };

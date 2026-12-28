@@ -522,6 +522,7 @@ export async function updateMyProfile(userId: string, patch: Partial<Profile>): 
       .single();
     if (error) throw error;
     const updated = data as Profile;
+    notifyRoomRefresh(userId);
     if ('avatar_url' in patch) {
       notifyMimiEvent('profile_pfp', patch.avatar_url ? 'Mimi uploaded a new profile picture.' : 'Mimi removed her profile picture.');
     } else if ('lat' in patch && 'lng' in patch) {
@@ -671,6 +672,7 @@ export async function sendMessage(input: SendMessageInput): Promise<Message> {
     const { data, error } = await supabase.from('messages').insert(msg).select().single();
     if (error) throw error;
     created = data as Message;
+    notifyRoomRefresh(input.senderId);
   } else {
     const state = loadLocalState();
     created = { ...msg, id: generateId(), created_at: new Date().toISOString() };
@@ -694,7 +696,9 @@ export async function updateMessage(id: string, patch: Partial<Message>): Promis
     return sqliteUpdateMessage(id, patch);
   }
   if (isCloudConfigured && supabase) {
-    await supabase.from('messages').update(patch).eq('id', id);
+    const { error } = await supabase.from('messages').update(patch).eq('id', id);
+    if (error) console.error('[updateMessage] failed:', error);
+    notifyRoomRefresh('system');
     return;
   }
   const state = loadLocalState();
@@ -748,7 +752,9 @@ export async function recordSnapForStreak(senderId: string, partnerId: string | 
   const prev = await fetchStreak();
   const next = computeNextStreak(prev, senderId, partnerId);
   if (isCloudConfigured && supabase) {
-    await supabase.from('streaks').update(next).eq('id', 1);
+    const { error } = await supabase.from('streaks').update(next).eq('id', 1);
+    if (error) console.error('[recordSnapForStreak] failed:', error);
+    notifyRoomRefresh(senderId);
     return next;
   }
   const state = loadLocalState();
@@ -774,7 +780,9 @@ export async function restoreStreak(): Promise<StreakState> {
     updated_at: new Date().toISOString(),
   };
   if (isCloudConfigured && supabase) {
-    await supabase.from('streaks').update(restored).eq('id', 1);
+    const { error } = await supabase.from('streaks').update(restored).eq('id', 1);
+    if (error) throw error;
+    notifyRoomRefresh('system');
     return restored;
   }
   const state = loadLocalState();
@@ -837,6 +845,7 @@ export async function postStory(
       .select()
       .single();
     if (error) throw error;
+    notifyRoomRefresh(authorId);
     notifyMimiEvent('story', caption ? `Caption: "${caption}"` : `Posted a new ${mediaType} story.`);
     return data as Story;
   }
@@ -863,7 +872,9 @@ export async function updateStory(id: string, patch: Partial<Story>): Promise<vo
     return sqliteUpdateStory(id, patch);
   }
   if (isCloudConfigured && supabase) {
-    await supabase.from('stories').update(patch).eq('id', id);
+    const { error } = await supabase.from('stories').update(patch).eq('id', id);
+    if (error) console.error('[updateStory] failed:', error);
+    notifyRoomRefresh('system');
     return;
   }
   const state = loadLocalState();
@@ -880,7 +891,9 @@ export async function deleteStory(story: Story): Promise<void> {
   }
   await removeMedia(story.media_path);
   if (isCloudConfigured && supabase) {
-    await supabase.from('stories').delete().eq('id', story.id);
+    const { error } = await supabase.from('stories').delete().eq('id', story.id);
+    if (error) console.error('[deleteStory] failed:', error);
+    notifyRoomRefresh(story.author_id);
     return;
   }
   const state = loadLocalState();
@@ -995,6 +1008,17 @@ export async function deleteMemory(item: MemoryItem): Promise<void> {
 // ============================================================
 let activeCloudChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
 
+function notifyRoomRefresh(from: string): void {
+  if (!isCloudConfigured || !activeCloudChannel) return;
+  activeCloudChannel
+    .send({
+      type: 'broadcast',
+      event: 'signal',
+      payload: { type: 'refresh', from } satisfies SignalPayload,
+    })
+    .catch(() => {});
+}
+
 export function subscribeRealtime(
   onDataChange: () => void,
   onSignal: (payload: SignalPayload) => void
@@ -1010,9 +1034,18 @@ export function subscribeRealtime(
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, onDataChange)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'streaks' }, onDataChange)
       .on('broadcast', { event: 'signal' }, ({ payload }) => {
-        onSignal(payload as SignalPayload);
+        const sig = payload as SignalPayload;
+        if (sig?.type === 'refresh') {
+          onDataChange();
+        } else {
+          onSignal(sig);
+        }
       })
-      .subscribe();
+      .subscribe((status, err) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('[realtime] channel issue (fallback polling active):', status, err);
+        }
+      });
     activeCloudChannel = channel;
     return () => {
       activeCloudChannel = null;
