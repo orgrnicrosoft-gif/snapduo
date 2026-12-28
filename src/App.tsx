@@ -1,0 +1,561 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  CapturedDraft,
+  MemoryItem,
+  Message,
+  Profile,
+  Story,
+  StreakState,
+  TabKey,
+} from './types';
+import {
+  claimUserSession,
+  deleteMemory,
+  deleteStory,
+  fetchAllProfiles,
+  fetchMemories,
+  fetchMessages,
+  fetchStories,
+  fetchStreak,
+  getSessionUserId,
+  postStory,
+  releaseUserSession,
+  releaseUserSessionOnUnload,
+  resolveMediaUrl,
+  saveMemory,
+  sendHeartbeat,
+  sendMessage,
+  signOutUser,
+  subscribeRealtime,
+  updateMemory,
+  updateMessage,
+  updateMyProfile,
+  updateStory,
+} from './lib/backend';
+import {
+  ACTIVE_WINDOW_MS,
+  HEARTBEAT_INTERVAL_MS,
+  TAB_SESSION_ID,
+} from './lib/sessionLock';
+import { playUiSound } from './lib/media';
+import { isCloudConfigured, isSqliteMode } from './lib/supabase';
+import { PhoneShell } from './components/PhoneShell';
+import { AuthScreen } from './components/AuthScreen';
+import { BottomNav } from './components/BottomNav';
+import { CameraView } from './components/CameraView';
+import { SnapEditor } from './components/SnapEditor';
+import { ChatView } from './components/ChatView';
+import { SnapViewer } from './components/SnapViewer';
+import { StoriesView } from './components/StoriesView';
+import { MemoriesView } from './components/MemoriesView';
+import { MapView } from './components/MapView';
+import { ProfileSheet } from './components/ProfileSheet';
+
+export default function App() {
+  const [booting, setBooting] = useState(true);
+  const [myId, setMyId] = useState<string | null>(null);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [stories, setStories] = useState<Story[]>([]);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [streak, setStreak] = useState<StreakState | null>(null);
+
+  const [activeTab, setActiveTab] = useState<TabKey>('camera');
+  const [draft, setDraft] = useState<CapturedDraft | null>(null);
+  const [viewingSnap, setViewingSnap] = useState<{ msg: Message; isReplay: boolean } | null>(null);
+  const [showProfile, setShowProfile] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const prevMsgCountRef = useRef<number>(0);
+
+  const me = useMemo(() => profiles.find((p) => p.id === myId) || null, [profiles, myId]);
+  const partner = useMemo(() => profiles.find((p) => p.id !== myId) || null, [profiles, myId]);
+
+  const partnerOnline = useMemo(() => {
+    if (!partner?.last_seen_at) return false;
+    return nowTick - new Date(partner.last_seen_at).getTime() < ACTIVE_WINDOW_MS;
+  }, [partner?.last_seen_at, nowTick]);
+
+  // Tick every 5s so active status flips offline right at the 30-second mark
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 5_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    window.setTimeout(() => setToast(null), 2200);
+  }, []);
+
+  const refreshAll = useCallback(async (uid: string) => {
+    try {
+      const [profs, msgs, strs, mems, stk] = await Promise.all([
+        fetchAllProfiles(),
+        fetchMessages(),
+        fetchStories(),
+        fetchMemories(uid),
+        fetchStreak(),
+      ]);
+      const mine = profs.find((p) => p.id === uid);
+      // Enforce single tab / single device: boot out if another session replaced ours
+      if (mine?.active_session_id && mine.active_session_id !== TAB_SESSION_ID) {
+        await signOutUser(null);
+        setMyId(null);
+        setProfiles([]);
+        setMessages([]);
+        setStories([]);
+        setMemories([]);
+        setStreak(null);
+        setDraft(null);
+        setViewingSnap(null);
+        setShowProfile(false);
+        prevMsgCountRef.current = 0;
+        setAuthNotice('This account was opened on another tab or device. Only 1 active session is allowed.');
+        return;
+      }
+
+      setProfiles(profs);
+      setMessages(msgs);
+      setStories(strs);
+      setMemories(mems);
+      setStreak(stk);
+
+      // Gentle alert when a new incoming message arrives
+      if (prevMsgCountRef.current > 0 && msgs.length > prevMsgCountRef.current) {
+        const newest = msgs[msgs.length - 1];
+        if (newest && newest.sender_id !== uid) {
+          playUiSound('receive', mine?.sound_enabled ?? true);
+          if (newest.kind === 'snap_photo' || newest.kind === 'snap_video') {
+            showToast('New Snap received!');
+          }
+        }
+      }
+      prevMsgCountRef.current = msgs.length;
+    } catch {
+      // Keep UI responsive during transient network glitches
+    }
+  }, [showToast]);
+
+  // Initial session boot (with single-tab / single-device lock check)
+  useEffect(() => {
+    getSessionUserId()
+      .then(async (uid) => {
+        if (!uid) return;
+        const profs = await fetchAllProfiles();
+        const mine = profs.find((p) => p.id === uid);
+        if (!mine) {
+          await signOutUser(null);
+          return;
+        }
+        try {
+          await claimUserSession(mine);
+          setMyId(uid);
+          await refreshAll(uid);
+        } catch (err) {
+          await signOutUser(null);
+          setAuthNotice(err instanceof Error ? err.message : 'Account is already active elsewhere.');
+        }
+      })
+      .finally(() => setBooting(false));
+  }, [refreshAll]);
+
+  // Realtime subscriptions + presence heartbeat
+  useEffect(() => {
+    if (!myId) return;
+    const unsubscribe = subscribeRealtime(
+      () => {
+        refreshAll(myId);
+      },
+      () => {}
+    );
+
+    const heartbeat = window.setInterval(() => {
+      sendHeartbeat(myId)
+        .then((stillOwner) => {
+          if (!stillOwner) {
+            signOutUser(null);
+            setMyId(null);
+            setAuthNotice('This account was opened on another tab or device. Only 1 active session is allowed.');
+          }
+        })
+        .catch(() => {});
+    }, HEARTBEAT_INTERVAL_MS);
+
+    const onPageHide = () => {
+      releaseUserSessionOnUnload(myId);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(heartbeat);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+    };
+  }, [myId, refreshAll]);
+
+  const unreadCount = useMemo(() => {
+    if (!myId) return 0;
+    return messages.filter(
+      (m) => m.receiver_id === myId && !m.opened_at && (m.kind === 'snap_photo' || m.kind === 'snap_video')
+    ).length;
+  }, [messages, myId]);
+
+  const hasUnseenStory = useMemo(() => {
+    if (!partner) return false;
+    return stories.some((s) => s.author_id === partner.id && !s.viewed_by_partner_at);
+  }, [partner, stories]);
+
+  // Cleanup preview URL when draft discarded
+  const discardDraft = () => {
+    if (draft?.previewUrl) URL.revokeObjectURL(draft.previewUrl);
+    setDraft(null);
+  };
+
+  // ============================================================
+  // HANDLERS
+  // ============================================================
+  const handleAuthenticated = async (profile: Profile) => {
+    setAuthNotice(null);
+    setMyId(profile.id);
+    setActiveTab('camera');
+    await refreshAll(profile.id);
+  };
+
+  const handleSignOut = async () => {
+    await signOutUser(myId);
+    setAuthNotice(null);
+    setShowProfile(false);
+    setMyId(null);
+    setProfiles([]);
+    setMessages([]);
+    setStories([]);
+    setMemories([]);
+    setStreak(null);
+    setDraft(null);
+    setViewingSnap(null);
+    prevMsgCountRef.current = 0;
+  };
+
+  const handleSwitchDemoPartner = async () => {
+    if (isCloudConfigured || isSqliteMode || !partner || !myId) return;
+    const prevId = myId;
+    const prevProfile = me;
+    try {
+      await releaseUserSession(prevId);
+      await claimUserSession(partner);
+      setShowProfile(false);
+      setDraft(null);
+      setViewingSnap(null);
+      prevMsgCountRef.current = 0;
+      setMyId(partner.id);
+      await refreshAll(partner.id);
+      showToast(`Switched to ${partner.display_name}`);
+    } catch (err) {
+      if (prevProfile) {
+        await claimUserSession(prevProfile).catch(() => {});
+      }
+      showToast(err instanceof Error ? err.message : 'Partner is already active in another tab.');
+    }
+  };
+
+  const handleSendSnap = async (blob: Blob, timer: number, caption: string) => {
+    if (!me || !partner || !draft) return;
+    const isVideo = draft.mediaType === 'video';
+    await sendMessage({
+      senderId: me.id,
+      receiverId: partner.id,
+      kind: isVideo ? 'snap_video' : 'snap_photo',
+      mediaBlob: blob,
+      mediaExt: isVideo ? 'webm' : 'jpg',
+      mediaDuration: draft.duration ?? null,
+      snapTimer: timer,
+      caption: caption || null,
+      saved: true,
+    });
+    // Automatically save a permanent copy to sender's Memories vault
+    await saveMemory(me.id, draft.mediaType, blob, caption, false).catch(() => {});
+    playUiSound('send', me.sound_enabled);
+    discardDraft();
+    setActiveTab('chat');
+    await refreshAll(me.id);
+    showToast(`Snap sent & saved to Memories!`);
+  };
+
+  const handlePostStory = async (blob: Blob, caption: string) => {
+    if (!me || !draft) return;
+    await postStory(me.id, draft.mediaType, blob, caption, draft.mediaType === 'video' ? draft.duration || 8 : 5);
+    await saveMemory(me.id, draft.mediaType, blob, caption, false).catch(() => {});
+    playUiSound('send', me.sound_enabled);
+    discardDraft();
+    setActiveTab('stories');
+    await refreshAll(me.id);
+    showToast('Added to Story & saved to Memories!');
+  };
+
+  const handleSaveMemory = async (blob: Blob, caption: string) => {
+    if (!me || !draft) return;
+    await saveMemory(me.id, draft.mediaType, blob, caption, false);
+    await refreshAll(me.id);
+  };
+
+  const handleGallerySnapFromChat = (file: File) => {
+    const isVideo = file.type.startsWith('video/');
+    setDraft({
+      mediaType: isVideo ? 'video' : 'photo',
+      blob: file,
+      previewUrl: URL.createObjectURL(file),
+      duration: isVideo ? 8 : undefined,
+    });
+  };
+
+  const handleCloseSnap = async (finished: boolean) => {
+    if (!viewingSnap || !myId) {
+      setViewingSnap(null);
+      return;
+    }
+    const { msg, isReplay } = viewingSnap;
+    setViewingSnap(null);
+
+    if (finished && msg.receiver_id === myId) {
+      if (isReplay) {
+        await updateMessage(msg.id, { replayed_at: new Date().toISOString() });
+      } else if (!msg.opened_at) {
+        await updateMessage(msg.id, { opened_at: new Date().toISOString() });
+      }
+      await refreshAll(myId);
+    }
+  };
+
+  const handleSaveReceivedSnap = async (msg: Message) => {
+    if (!me || !msg.media_path) return;
+    const url = await resolveMediaUrl(msg.media_path);
+    if (!url) return;
+    const res = await fetch(url);
+    const blob = await res.blob();
+    const mediaType = msg.kind === 'snap_video' ? 'video' : 'photo';
+    await saveMemory(me.id, mediaType, blob, msg.caption || undefined, false);
+    await updateMessage(msg.id, { saved: true });
+    await refreshAll(me.id);
+    showToast('Saved to Memories!');
+  };
+
+  const handleScreenshotAlert = async (msg: Message) => {
+    if (!me || !partner) return;
+    await updateMessage(msg.id, { screenshot_alerted: true });
+    await sendMessage({
+      senderId: me.id,
+      receiverId: partner.id,
+      kind: 'system',
+      textContent: `📸 ${me.display_name} took a screenshot of a snap`,
+      saved: true,
+    });
+    await refreshAll(me.id);
+  };
+
+  const handleResendMemoryAsSnap = async (item: MemoryItem) => {
+    if (!me || !partner) return;
+    const url = await resolveMediaUrl(item.media_path);
+    if (!url) return;
+    const res = await fetch(url);
+    const blob = await res.blob();
+    await sendMessage({
+      senderId: me.id,
+      receiverId: partner.id,
+      kind: item.media_type === 'video' ? 'snap_video' : 'snap_photo',
+      mediaBlob: blob,
+      mediaExt: item.media_type === 'video' ? 'webm' : 'jpg',
+      snapTimer: 5,
+      caption: item.caption,
+    });
+    setActiveTab('chat');
+    await refreshAll(me.id);
+    showToast('Resent from Memories!');
+  };
+
+  const handleRepostMemoryStory = async (item: MemoryItem) => {
+    if (!me) return;
+    const url = await resolveMediaUrl(item.media_path);
+    if (!url) return;
+    const res = await fetch(url);
+    const blob = await res.blob();
+    await postStory(me.id, item.media_type, blob, item.caption || undefined);
+    setActiveTab('stories');
+    await refreshAll(me.id);
+    showToast('Reposted to Story!');
+  };
+
+  if (booting) {
+    return (
+      <PhoneShell>
+        <div className="flex-1 bg-[#FFFC00] flex flex-col items-center justify-center">
+          <img src="/icon.svg" alt="DuoSnap" className="w-20 h-20 animate-bounce" />
+          <p className="text-lg font-black text-black mt-3">DuoSnap</p>
+        </div>
+      </PhoneShell>
+    );
+  }
+
+  if (!me) {
+    return (
+      <PhoneShell>
+        <AuthScreen onAuthenticated={handleAuthenticated} notice={authNotice} />
+      </PhoneShell>
+    );
+  }
+
+  return (
+    <PhoneShell>
+      {/* Keep-alive Main Tabs */}
+      <div className="relative flex-1 flex flex-col overflow-hidden">
+        <div className={activeTab === 'map' ? 'flex-1 flex flex-col overflow-hidden' : 'hidden'}>
+          <MapView
+            me={me}
+            partner={partner}
+            active={activeTab === 'map'}
+            onUpdateLocation={async (lat, lng) => {
+              await updateMyProfile(me.id, { lat, lng, location_updated_at: new Date().toISOString() });
+              await refreshAll(me.id);
+            }}
+            onUpdateMood={async (emoji, label) => {
+              await updateMyProfile(me.id, { mood_emoji: emoji, mood_label: label });
+              await refreshAll(me.id);
+            }}
+          />
+        </div>
+
+        <div className={activeTab === 'chat' ? 'flex-1 flex flex-col overflow-hidden' : 'hidden'}>
+          <ChatView
+            me={me}
+            partner={partner}
+            partnerOnline={partnerOnline}
+            messages={messages}
+            streak={streak}
+            onSendGallerySnap={handleGallerySnapFromChat}
+            onOpenSnap={(msg, isReplay) => setViewingSnap({ msg, isReplay })}
+            onOpenCamera={() => setActiveTab('camera')}
+            onOpenProfile={() => setShowProfile(true)}
+            onStreakUpdated={() => refreshAll(me.id)}
+          />
+        </div>
+
+        <div className={activeTab === 'camera' ? 'flex-1 flex flex-col overflow-hidden' : 'hidden'}>
+          <CameraView
+            me={me}
+            partner={partner}
+            streak={streak}
+            active={activeTab === 'camera' && !draft && !viewingSnap && !showProfile}
+            onCapture={setDraft}
+            onOpenProfile={() => setShowProfile(true)}
+            onOpenChat={() => setActiveTab('chat')}
+          />
+        </div>
+
+        <div className={activeTab === 'stories' ? 'flex-1 flex flex-col overflow-hidden' : 'hidden'}>
+          <StoriesView
+            me={me}
+            partner={partner}
+            stories={stories}
+            onAddStory={() => setActiveTab('camera')}
+            onMarkViewed={async (story) => {
+              await updateStory(story.id, { viewed_by_partner_at: new Date().toISOString() });
+              await refreshAll(me.id);
+            }}
+            onReactStory={async (story, emoji) => {
+              await updateStory(story.id, { reaction: emoji });
+              await refreshAll(me.id);
+              showToast(`Sent ${emoji}`);
+            }}
+            onDeleteStory={async (story) => {
+              await deleteStory(story);
+              await refreshAll(me.id);
+            }}
+          />
+        </div>
+
+        <div className={activeTab === 'memories' ? 'flex-1 flex flex-col overflow-hidden' : 'hidden'}>
+          <MemoriesView
+            partner={partner}
+            memories={memories}
+            onToggleFavorite={async (item) => {
+              await updateMemory(item.id, { favorite: !item.favorite });
+              await refreshAll(me.id);
+            }}
+            onDeleteMemory={async (item) => {
+              await deleteMemory(item);
+              await refreshAll(me.id);
+            }}
+            onResendAsSnap={handleResendMemoryAsSnap}
+            onRepostStory={handleRepostMemoryStory}
+            onOpenCamera={() => setActiveTab('camera')}
+          />
+        </div>
+
+        {/* Snap Editor Fullscreen Overlay */}
+        {draft && (
+          <div className="absolute inset-0 z-40 flex flex-col bg-black">
+            <SnapEditor
+              draft={draft}
+              partner={partner}
+              onDiscard={discardDraft}
+              onSendSnap={handleSendSnap}
+              onPostStory={handlePostStory}
+              onSaveMemory={handleSaveMemory}
+            />
+          </div>
+        )}
+
+        {/* Snap Disappearing Viewer */}
+        {viewingSnap && (
+          <SnapViewer
+            message={viewingSnap.msg}
+            sender={viewingSnap.msg.sender_id === me.id ? me : partner}
+            isReplay={viewingSnap.isReplay}
+            soundEnabled={me.sound_enabled}
+            onClose={handleCloseSnap}
+            onSaveToMemories={handleSaveReceivedSnap}
+            onScreenshotAlert={handleScreenshotAlert}
+          />
+        )}
+
+        {/* Profile Sheet */}
+        {showProfile && (
+          <ProfileSheet
+            me={me}
+            partner={partner}
+            streak={streak}
+            memoriesCount={memories.length}
+            onClose={() => setShowProfile(false)}
+            onSaveProfile={async (patch) => {
+              await updateMyProfile(me.id, patch);
+              await refreshAll(me.id);
+              showToast('Profile saved!');
+            }}
+            onSignOut={handleSignOut}
+            onSwitchDemoPartner={!isCloudConfigured && !isSqliteMode ? handleSwitchDemoPartner : undefined}
+          />
+        )}
+
+        {/* Floating Toast */}
+        {toast && (
+          <div className="pointer-events-none absolute top-[calc(var(--safe-top)+14px)] left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full bg-zinc-900/95 border border-[#FFFC00]/50 text-[#FFFC00] text-xs font-extrabold shadow-2xl animate-pop-in">
+            {toast}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom 5-Tab Navigation */}
+      {!draft && !viewingSnap && (
+        <BottomNav
+          activeTab={activeTab}
+          onChange={setActiveTab}
+          unreadCount={unreadCount}
+          hasUnseenStory={hasUnseenStory}
+        />
+      )}
+    </PhoneShell>
+  );
+}

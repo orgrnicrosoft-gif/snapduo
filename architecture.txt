@@ -1,0 +1,616 @@
+================================================================================
+                        DUOSNAP ("JUST US TWO")
+                       FULL WEBSITE ARCHITECTURE
+================================================================================
+
+Document Purpose
+----------------
+Complete technical architecture of the DuoSnap web application based on the
+current repository implementation.
+
+
+1. HIGH-LEVEL OVERVIEW
+================================================================================
+DuoSnap is a private, mobile-first Progressive Web App (PWA) modeled after
+Snapchat, engineered exclusively for TWO users (default pair: "buggu" and
+"mimi").
+
+Core Design Goals:
+- Strictly private 2-account limit enforced at the database layer.
+- Login-only UI (no public signup screen).
+- Dual-mode backend: runs out of the box in Local Demo Mode (browser storage)
+  and switches seamlessly to Supabase Cloud Mode when environment keys are set.
+- Currently operates in "Snaps-Only" mode (photo/video snaps, 24h stories,
+  Snap Map, Memories vault, and Streaks — no active text-chat or call UI).
+- Single-active-session enforcement per user (1 tab / 1 device at a time).
+- Automated email alerts (via HTTPS webhook -> Google Apps Script) when "mimi"
+  is active or performs key actions in Cloud Mode.
+
+
+2. TECH STACK
+================================================================================
+Frontend:
+  - Framework       : React 19 + TypeScript 5.7
+  - Build Tool      : Vite 6.1 (dev server exposed on --host, port 5173)
+  - Styling         : Tailwind CSS v4 (@tailwindcss/vite) + custom CSS keyframes
+  - Icons           : lucide-react (0.475)
+  - Maps            : Leaflet 1.9.4 + CartoDB Dark Matter raster tiles
+  - Client Media    : MediaDevices API, MediaRecorder API, HTML5 Canvas,
+                      Web Audio API (synthesized UI sounds), Web Crypto API
+  - Browser Sync    : BroadcastChannel API, Web Locks API, Storage events
+
+Backend — Cloud Mode (when VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are set):
+  - Auth            : Supabase Auth (email/password mapped from username)
+  - Database        : PostgreSQL with Row Level Security (RLS) & triggers
+  - File Storage    : Private Supabase Storage bucket ("snaps", signed URLs)
+  - Realtime        : Supabase Realtime (postgres_changes + broadcast channel)
+  - Serverless      : Supabase Edge Function ("notify-email", Deno runtime)
+  - Email Delivery  : Google Apps Script Web App webhook (HTTPS port 443)
+
+Backend — Local Demo Mode (fallback when env keys are missing/placeholders):
+  - Structured Data : localStorage ("duosnap_local_state_v2")
+  - Auth Session    : sessionStorage ("duosnap_local_session_v2")
+  - Media Blobs     : IndexedDB ("duosnap_media_db", object store "blobs")
+  - Cross-Tab Sync  : BroadcastChannel ("duosnap_local_bus_v1") + storage event
+
+PWA Layer:
+  - Manifest        : public/manifest.webmanifest (standalone, portrait)
+  - Service Worker  : public/sw.js (network-first with cache fallback)
+  - App Icon        : public/icon.svg
+
+
+3. SYSTEM ARCHITECTURE DIAGRAM
+================================================================================
+
+  +------------------------------------------------------------------------+
+  |                        BROWSER / PWA (Mobile/Desktop)                  |
+  |                                                                        |
+  |  index.html -> src/main.tsx (registers /sw.js in PROD) -> src/App.tsx  |
+  |                                                                        |
+  |  +------------------------------------------------------------------+  |
+  |  |  UI Layer (src/components/* inside PhoneShell)                   |  |
+  |  |  - AuthScreen (when logged out)                                  |  |
+  |  |  - Keep-Alive 5 Tabs: Map | Snaps(Chat) | Camera | Stories | Mem |  |
+  |  |  - Overlays: SnapEditor | SnapViewer | ProfileSheet | Toast      |  |
+  |  +------------------------------------------------------------------+  |
+  |                                  |                                     |
+  |                                  v                                     |
+  |  +------------------------------------------------------------------+  |
+  |  |  Core Client Services (src/lib/*)                                |  |
+  |  |  - backend.ts     : Unified API abstraction (Cloud / Local)      |  |
+  |  |  - sessionLock.ts : Single-tab / single-device lock + heartbeat  |  |
+  |  |  - media.ts       : IndexedDB, SHA-256 hash, Web Audio, Haversine|  |
+  |  |  - constants.ts   : Colors, stickers, moods, timers, filters     |  |
+  |  +------------------------------------------------------------------+  |
+  |                       |                           |                    |
+  |        (isCloudConfigured = true)      (isCloudConfigured = false)     |
+  +-----------------------|---------------------------|--------------------+
+                          |                           |
+                          v                           v
+  +----------------------------------+  +----------------------------------+
+  |        SUPABASE CLOUD            |  |        LOCAL DEMO MODE           |
+  |                                  |  |                                  |
+  |  - Auth (sessionStorage token)   |  |  - localStorage (JSON state)     |
+  |  - Postgres DB (5 tables + RLS   |  |  - sessionStorage (user ID)      |
+  |    + 2-user DB trigger)          |  |  - IndexedDB (media Blobs)       |
+  |  - Storage bucket "snaps"        |  |  - BroadcastChannel + storage    |
+  |    (private, 1h signed URLs)     |  |    event for live tab sync       |
+  |  - Realtime channel:             |  +----------------------------------+
+  |    "duosnap-room-signal"         |
+  |    (postgres_changes + broadcast)|
+  |  - Edge Function: notify-email   |
+  +-----------------|----------------+
+                    | HTTPS POST (port 443)
+                    v
+  +----------------------------------+
+  |  Google Apps Script Web App      |
+  |  (MailApp.sendEmail via Gmail)   |
+  +----------------------------------+
+
+
+4. REPOSITORY / DIRECTORY STRUCTURE
+================================================================================
+snap/
+├── index.html                           HTML shell, mobile/PWA meta tags
+├── package.json                         Dependencies & npm scripts
+├── vite.config.ts                       Vite + React + Tailwind v4 plugins
+├── tsconfig.json / tsconfig.app.json    TypeScript strict project config
+├── .env.example                         Template for frontend/server env vars
+├── SUPABASE_SETUP.md                    Manual cloud setup guide
+├── architecture.txt                     This architecture document
+├── public/
+│   ├── icon.svg                         SVG app icon & favicon
+│   ├── manifest.webmanifest             PWA manifest (DuoSnap standalone app)
+│   └── sw.js                            Service worker (duosnap-v1 cache)
+├── src/
+│   ├── main.tsx                         React root mount & prod SW register
+│   ├── index.css                        Tailwind v4, Leaflet CSS, animations
+│   ├── types.ts                         All shared TS interfaces & union types
+│   ├── vite-env.d.ts                    Vite client type declarations
+│   ├── App.tsx                          Main orchestrator, state & handlers
+│   ├── components/
+│   │   ├── PhoneShell.tsx               Responsive 412x860 phone frame wrapper
+│   │   ├── AuthScreen.tsx               Log-in-only yellow branded screen
+│   │   ├── Avatar.tsx                   Emoji/color/photo avatar + online dot
+│   │   ├── BottomNav.tsx                5-tab nav bar + badges
+│   │   ├── CameraView.tsx               Live camera capture & video recorder
+│   │   ├── SnapEditor.tsx               Draw, stickers, caption, timer editor
+│   │   ├── SnapViewer.tsx               Timed snap player + screenshot alert
+│   │   ├── ChatView.tsx                 Snaps-only feed + streak banners
+│   │   ├── StoriesView.tsx              24h story cards & segmented viewer
+│   │   ├── MemoriesView.tsx             Saved media grid, filter & viewer
+│   │   ├── MapView.tsx                  Leaflet dark Snap Map + mood picker
+│   │   ├── ProfileSheet.tsx             Profile, PFP, password & settings
+│   │   └── CallOverlay.tsx              WebRTC call UI (currently unmounted)
+│   ├── hooks/
+│   │   └── useCall.ts                   WebRTC hook (currently unmounted)
+│   └── lib/
+│       ├── backend.ts                   Unified Cloud/Local data & sync API
+│       ├── supabase.ts                  Supabase client & username->email map
+│       ├── localStore.ts                Local Demo Mode persistence & seed
+│       ├── sessionLock.ts               Single-session tab/device lock logic
+│       ├── media.ts                     IndexedDB, hashing, audio, helpers
+│       └── constants.ts                 UI presets (moods, emojis, timers)
+└── supabase/
+    ├── schema.sql                       Tables, trigger, RLS, storage, realtime
+    └── functions/
+        └── notify-email/
+            ├── index.ts                 Deno Edge Function (HTTPS webhook)
+            └── google_apps_script.js    Google Apps Script Gmail relay
+
+Note: Root-level test.py and text.txt are standalone files outside the web
+application build.
+
+
+5. FRONTEND ARCHITECTURE
+================================================================================
+5.1 Boot & Shell
+  - index.html configures viewport-fit=cover, disables zoom/bounce/selection,
+    and sets theme-color to #000000.
+  - src/main.tsx registers /sw.js only in production builds (import.meta.env.PROD)
+    and renders <App /> inside <StrictMode>.
+  - PhoneShell.tsx fills the full 100dvh on mobile and frames the UI inside a
+    centered 412px x min(860px, 94dvh) rounded bezel on desktop (md+).
+
+5.2 State Orchestration (src/App.tsx)
+  App.tsx acts as the central state container (no Redux/Zustand needed):
+  - Core state:
+      booting, myId, profiles, messages, stories, memories, streak
+  - Navigation / overlay state:
+      activeTab (default: 'camera'), draft (CapturedDraft | null),
+      viewingSnap ({ msg, isReplay } | null), showProfile, toast, authNotice
+  - Presence timer:
+      nowTick updates every 5,000 ms so partnerOnline flips to false promptly
+      when (nowTick - last_seen_at) >= 30,000 ms.
+  - Derived state (useMemo):
+      me, partner, partnerOnline, unreadCount (unopened incoming photo/video
+      snaps), hasUnseenStory (partner story without viewed_by_partner_at).
+  - Centralized refresh:
+      refreshAll(uid) fetches profiles, messages, stories, memories, and streak
+      in parallel via Promise.all, checks single-session ownership, updates
+      state, and plays a receive chime + toast on new incoming snaps.
+
+5.3 Keep-Alive 5-Tab Layout
+  All 5 tab views stay mounted inside App.tsx and toggle visibility using CSS
+  (`hidden` vs `flex-1 flex flex-col overflow-hidden`):
+  - MapView      : Preserves Leaflet map instance; calls map.invalidateSize()
+                   100ms after becoming active.
+  - ChatView     : "Snaps" tab — filters messages to snap_photo, snap_video,
+                   and system alerts only.
+  - CameraView   : Default tab; explicitly starts/stops MediaStream tracks via
+                   its `active` prop (activeTab === 'camera' && no overlays).
+  - StoriesView  : Shows My Story & Partner Story cards + 24h timeline.
+  - MemoriesView : Permanent per-user vault with All/Photos/Videos/Favorites.
+
+  BottomNav.tsx hides automatically while SnapEditor (draft) or SnapViewer
+  (viewingSnap) is open.
+
+5.4 Fullscreen Overlays
+  - SnapEditor   : Opens when `draft` is set (from CameraView capture or
+                   gallery picker). z-40.
+  - SnapViewer   : Opens when `viewingSnap` is set. z-50.
+  - ProfileSheet : Slide-up modal sheet for profile/settings/password. z-50.
+  - Toast        : Auto-dismissing floating notification pill (2.2s). z-60.
+
+
+6. COMPONENT BREAKDOWN
+================================================================================
+- AuthScreen.tsx
+    Yellow (#FFFC00) login-only screen. Calls signInWithUsername(). Displays
+    validation errors and single-session eviction notices. No signup tab.
+
+- CameraView.tsx
+    Live WebRTC getUserMedia preview (mirrored for front camera). Supports:
+    * Front/rear camera toggle (facingMode: 'user' | 'environment').
+    * Audio+video capture with automatic fallback to video-only if mic denied.
+    * Selfie white screen flash burst before photo capture.
+    * Photo tap capture (JPEG 0.92 via offscreen canvas) or hold (320ms) /
+      toggle video mode (MediaRecorder, VP8/Opus WebM or MP4, max 15 seconds).
+    * Gallery file picker fallback (image/*, video/*).
+    * Top pill showing profile button and live streak count.
+
+- SnapEditor.tsx
+    Edits CapturedDraft before sending/posting/saving:
+    * Freehand SVG drawing overlay (9 colors + undo) — photos only.
+    * Draggable emoji stickers (32 presets, double-tap removes) — photos only.
+    * Translucent caption bar with vertical position slider (18%–82%).
+    * Snap timer selector: 1, 2, 3, 5, 7, 10 seconds, or 0 (infinite).
+    * bakeFinalBlob():
+      - Photos: renders original image, strokes, stickers, and caption bar
+        onto a full-resolution HTML5 Canvas -> JPEG Blob (quality 0.9).
+      - Videos: keeps raw video Blob; caption is stored as message/story
+        metadata and overlaid at playback time.
+    * Actions: Save (Memories), Story (24h + auto-save to Memories), Send
+      (creates message + updates streak + auto-saves to sender's Memories).
+
+- ChatView.tsx (Snaps Tab)
+    * Header with partner Avatar, online dot, streak flame pill, hourglass
+      warning (< 4h left before deadline), or mood / last-seen timestamp.
+    * Streak restore banner if expired and restores_left > 0.
+    * Displays ONLY snap_photo, snap_video, and system messages (no text chat).
+    * Tapping a snap opens SnapViewer (tracks replay flag when already opened).
+    * Bottom bar has Gallery upload button and primary "Send Snap" CTA.
+
+- SnapViewer.tsx
+    * Resolves signed/blob URL via backend.resolveMediaUrl().
+    * Timed countdown bar (ticks every 100ms); hold-to-pause via pointer events
+      and visibilitychange listener.
+    * Save-to-Memories button (downloads resolved URL -> blob -> saveMemory).
+    * Best-effort screenshot detection: listens for PrintScreen, Cmd+Shift+3/4/5/S,
+      Ctrl+Shift+S; triggers alert sound, red banner, marks screenshot_alerted,
+      and posts a 'system' message to the feed.
+    * On finish/close by receiver: marks opened_at (or replayed_at on replay).
+
+- StoriesView.tsx
+    * 2-column cards for "My Story" and partner's story (purple ring if unseen).
+    * "Active in last 24h" reverse-chronological timeline with seen/reaction
+      status and delete button for own stories.
+    * Fullscreen segmented viewer with progress bar (60ms tick), hold-to-pause,
+      left/right tap zones, automatic mark-viewed, heart reaction toggle, and
+      delete control for author.
+
+- MemoriesView.tsx
+    * 3-column grid filtered by All, Photos, Videos, or Favorites.
+    * Fullscreen viewer supporting favorite toggle, local file download, delete,
+      repost to Story, and resend as a new Snap.
+
+- MapView.tsx
+    * Leaflet map using dark CartoDB tiles (fallback center: 28.6139, 77.209).
+    * Custom HTML divIcon pins showing mood emoji, label, and circular avatar.
+    * Auto-fits bounds when both users have coordinates.
+    * Computes straight-line distance via Haversine formula (distanceKm).
+    * "Update Pin" requests navigator.geolocation.getCurrentPosition
+      (enableHighAccuracy, 10s timeout).
+    * 12-option mood picker drawer updates mood_emoji & mood_label.
+
+- ProfileSheet.tsx
+    * Avatar upload (center-cropped 240x240 JPEG data URL stored directly in
+      profiles.avatar_url), remove photo, or choose emoji + background color.
+    * Displays streak, best streak, total snaps, and saved memories count.
+    * Editable display name, bio, and sound effects toggle.
+    * Expandable "Change Password" form (verifies current password first).
+    * Backend status indicator (Supabase Cloud vs Local Demo Mode).
+    * In Local Demo Mode: quick-switch button to toggle between Buggu & Mimi.
+
+- Avatar.tsx
+    * Shared circular avatar renderer supporting photo URL or emoji + color,
+      optional outer ring (e.g., stories), and emerald online indicator dot.
+
+
+7. DUAL-MODE BACKEND & DATA ABSTRACTION (src/lib/)
+================================================================================
+7.1 Mode Switching (src/lib/supabase.ts)
+  isCloudConfigured is true only when BOTH VITE_SUPABASE_URL and
+  VITE_SUPABASE_ANON_KEY are present and do not contain placeholder strings.
+  - Supabase Auth uses window.sessionStorage (not localStorage) so each browser
+    tab manages its own auth token cleanly and avoids cross-tab token clashes.
+  - Usernames map deterministically to emails:
+      usernameToEmail("Mimi") -> "mimi@duosnap.local"
+
+7.2 Unified API Surface (src/lib/backend.ts)
+  All UI components call backend.ts rather than importing Supabase directly.
+  Modules exposed:
+  - Auth & Session  : getSessionUserId, claimUserSession, releaseUserSession,
+                      releaseUserSessionOnUnload, signInWithUsername,
+                      signUpWithUsername, changeUserPassword, signOutUser,
+                      startLocalDemo
+  - Profiles        : fetchAllProfiles, sendHeartbeat, updateMyProfile
+  - Media Storage   : uploadMedia, resolveMediaUrl, removeMedia
+  - Messages/Snaps  : fetchMessages (limit 200, filters unexpired),
+                      sendMessage, updateMessage, clearEphemeralSeenMessages
+  - Streaks         : fetchStreak, recordSnapForStreak, restoreStreak
+  - Stories         : fetchStories (expires_at > now), postStory, updateStory,
+                      deleteStory
+  - Memories        : fetchMemories, saveMemory, updateMemory, deleteMemory
+  - Realtime/Signal : subscribeRealtime, emitSignal
+
+7.3 Media Storage & Caching
+  - Bucket / Path format: "<folder>/<uuid>.<ext>"
+    Folders: "snap_photo", "snap_video", "voice", "stories", "memories".
+  - Cloud Mode: Private bucket "snaps". resolveMediaUrl creates 1-hour (3600s)
+    signed URLs and caches them in an in-memory Map (`mediaUrlCache`) for ~58m.
+  - Local Mode: Blobs stored in IndexedDB (`duosnap_media_db` / `blobs`).
+    resolveMediaUrl creates Object URLs and caches them in the same Map.
+  - Profile avatars are stored inline as base64 JPEG data URLs (240x240) inside
+    profiles.avatar_url rather than in the Storage bucket.
+
+7.4 Streak Algorithm (computeNextStreak in backend.ts)
+  - Singleton streak state (id = 1) shared by both users.
+  - Every snap_photo or snap_video increments total_snaps and records
+    last_snap_by[senderId] = now ISO timestamp.
+  - If current time > deadline_at, baseStreak resets to 0.
+  - If partner also sent a snap within the last 24 hours:
+    * If last_streak_date !== today (UTC YYYY-MM-DD), streak increments by 1
+      (or starts at 1 if baseStreak was 0).
+    * deadline_at advances to now + 24 hours.
+  - longest_streak tracks the all-time high.
+  - restore_month resets restores_left to 1 at the start of each calendar month.
+
+7.5 Local Demo Mode (src/lib/localStore.ts)
+  - Automatically seeds a demo pair ("buggu" and "mimi") with default sample
+    coordinates (Delhi area), a 14-day streak, and hashed password if signing
+    in with "buggu" or "mimi" on an empty local store.
+  - Syncs changes across same-origin tabs via BroadcastChannel
+    ("duosnap_local_bus_v1") and window `storage` events.
+
+7.6 Utilities (src/lib/media.ts)
+  - IndexedDB wrapper: idbPutBlob, idbGetBlob, idbDeleteBlob.
+  - hashPin(): SHA-256 hash with static salt "duosnap:<value>" via Web Crypto.
+  - playUiSound(): Zero-asset Web Audio oscillator chimes (send, receive,
+    shutter, streak, alert).
+  - distanceKm(): Haversine distance calculation for Snap Map.
+  - formatTimeShort(), formatClock(), formatDuration(), generateId().
+
+
+8. SINGLE-SESSION & PRESENCE LOCK (src/lib/sessionLock.ts)
+================================================================================
+Each user account may only be active in ONE browser tab / ONE device at a time.
+
+Constants:
+  - TAB_SESSION_ID        : Fresh UUID generated in memory per tab instance
+                            (never duplicated when a tab is cloned).
+  - PREV_TAB_ID_KEY       : sessionStorage key ("duosnap_tab_instance_v1") so
+                            reloading the same tab recognizes its own lock.
+  - ACTIVE_WINDOW_MS      : 30,000 ms (30 seconds).
+  - HEARTBEAT_INTERVAL_MS : 10,000 ms (10 seconds).
+
+3-Layer Enforcement:
+  1. BroadcastChannel ping/pong ("duosnap_tab_lock_v1", 150ms timeout) detects
+     any other live tab holding the same userId in the same browser.
+  2. Web Locks API (`duosnap_user_lock_<userId>`, ifAvailable: true) provides
+     an atomic browser-level lock that auto-releases if the tab crashes.
+  3. Server/DB ownership (`profiles.active_session_id` + `last_seen_at`):
+     - On login/boot: rejects if another active_session_id was seen within 30s.
+     - Every 10s: sendHeartbeat() updates last_seen_at conditioned on matching
+       active_session_id. If 0 rows update (taken over elsewhere), user is
+       signed out with an eviction notice.
+     - On pagehide/beforeunload: releaseUserSessionOnUnload() clears
+       active_session_id using a `fetch(..., { keepalive: true })` PATCH to
+       Supabase REST (or synchronous localStorage update in Local Mode).
+       If that fails, the 30s window expires the stale lock automatically.
+
+
+9. DATABASE SCHEMA & SECURITY (supabase/schema.sql)
+================================================================================
+9.1 Tables
+  1. profiles
+     - id (uuid PK -> auth.users.id ON DELETE CASCADE)
+     - username (text unique), display_name, avatar_emoji, avatar_color,
+       avatar_url, bio, mood_emoji, mood_label
+     - ghost_mode (bool), lat/lng (double), location_updated_at
+     - retention_mode ('view_once' | '24h' | 'keep')
+     - my_eyes_only_pin_hash, sound_enabled
+     - active_session_id (text — added via safe ALTER TABLE migration too)
+     - last_seen_at, created_at
+     - TRIGGER `trg_enforce_two_users` -> `enforce_two_users()` raises an
+       exception on INSERT if count(*) >= 2.
+
+  2. messages
+     - id (uuid PK), sender_id, receiver_id (-> profiles)
+     - kind ('text' | 'snap_photo' | 'snap_video' | 'voice' | 'story_reply' |
+       'call' | 'system')
+     - text_content, media_path, media_mime, media_duration, snap_timer, caption
+     - reply_to_id (self-FK), reaction, saved, opened_at, replayed_at,
+       replay_used, screenshot_alerted, expires_at, deleted_for_all, created_at
+     - Index: idx_messages_created_at (created_at ASC)
+
+  3. stories
+     - id (uuid PK), author_id (-> profiles)
+     - media_type ('photo' | 'video'), media_path, caption, duration
+     - viewed_by_partner_at, reaction
+     - expires_at (default now() + 24 hours), created_at
+     - Index: idx_stories_expires_at (expires_at DESC)
+
+  4. memories
+     - id (uuid PK), owner_id (-> profiles)
+     - media_type ('photo' | 'video'), media_path, caption
+     - favorite, my_eyes_only, created_at
+     - Index: idx_memories_owner (owner_id, created_at DESC)
+
+  5. streaks
+     - Singleton row: id (integer PK, CHECK id = 1)
+     - current_streak, longest_streak, total_snaps, last_streak_date
+     - last_snap_by (jsonb map of user_id -> ISO timestamp)
+     - deadline_at, restores_left, restore_month (YYYY-MM), updated_at
+
+9.2 Row Level Security (RLS)
+  Enabled on all 5 tables (authenticated role only):
+  - profiles : Both read both; users insert/update only their own row.
+  - messages : Read/update/delete where auth.uid() is sender or receiver;
+               insert where auth.uid() = sender_id.
+  - stories  : Both read/update (for viewed/reaction); author inserts/deletes.
+  - memories : Strictly private to owner (auth.uid() = owner_id).
+  - streaks  : Both read & update the singleton row.
+  - storage  : Private bucket "snaps"; authenticated users can SELECT/INSERT/
+               DELETE objects where bucket_id = 'snaps'.
+
+9.3 Realtime Publication
+  Added to `supabase_realtime`:
+  - public.profiles
+  - public.messages
+  - public.stories
+  - public.streaks
+  (public.memories is intentionally NOT published; it is per-owner private.)
+
+9.4 Security Considerations
+  - Auth accounts are created manually in Supabase Dashboard with public email
+    signups disabled; the 2-user DB trigger enforces the cap even via API.
+  - Server secrets live in Supabase Edge Function Secrets — NEVER prefixed
+    with VITE_.
+  - Screenshot detection on web browsers is best-effort (cannot block OS-level
+    screenshots on iOS/Android).
+  - Local Demo Mode uses SHA-256 with a static salt in browser storage, which
+    is intended only for local testing, not production security.
+
+
+10. REALTIME SYNC & EMAIL ALERTS
+================================================================================
+10.1 Realtime Channel
+  - Cloud Mode: Single Supabase channel named "duosnap-room-signal" with
+    `broadcast: { self: false }`.
+    * Listens to `postgres_changes` (event: '*') on profiles, messages,
+      stories, and streaks. Any change invokes `refreshAll(myId)`.
+    * Listens to `broadcast` (event: 'signal') for transient SignalPayload
+      messages (currently unused by UI while calls/typing are disabled).
+  - Local Mode: BroadcastChannel ("duosnap_local_bus_v1") + window `storage`
+    event emit `{ type: 'refresh' }` on every saveLocalState().
+
+10.2 Activity Email Alerts (supabase/functions/notify-email/)
+  - Triggered from backend.ts via `notifyMimiEvent(event, detail)` ONLY when
+    Cloud Mode is active AND the signed-in user is "mimi".
+  - Supported events:
+      active (rate-limited to 1 email per 10 min via sessionStorage),
+      snap_photo, snap_video, story, profile_pfp, profile_update,
+      mood, location, password.
+  - Security check inside Edge Function:
+      Verifies caller's JWT against `${SUPABASE_URL}/auth/v1/user` and checks
+      that `user.email === 'mimi@duosnap.local'`.
+  - Delivery mechanism:
+      Because Supabase Edge Functions block outbound SMTP ports (25/465/587),
+      the function sends an HTTPS POST (port 443) to a Google Apps Script Web
+      App (`GOOGLE_SCRIPT_WEBHOOK_URL`) with optional shared `WEBHOOK_SECRET`.
+      The Apps Script (`google_apps_script.js`) validates the secret and sends
+      the email using `MailApp.sendEmail()`.
+  - Timestamps are formatted in Asia/Kolkata (IST).
+  - NOTE: SUPABASE_SETUP.md still shows legacy SMTP secret instructions
+    (EMAIL_HOST/PORT/USER/PASSWORD), whereas the deployed Edge Function code
+    actually requires `GOOGLE_SCRIPT_WEBHOOK_URL` (and optionally
+    `WEBHOOK_SECRET` and `NOTIFY_EMAIL_TO`).
+
+
+11. KEY END-TO-END DATA FLOWS
+================================================================================
+A. Authentication & Session Claim
+   1. User enters username & password in AuthScreen.
+   2. backend.signInWithUsername() maps username -> "<user>@duosnap.local"
+      and calls Supabase Auth (or localStore hash check in Demo Mode).
+   3. First login auto-creates the profiles row if absent (blocked by DB
+      trigger if 2 profiles already exist).
+   4. claimUserSession() acquires BroadcastChannel + Web Lock + updates
+      profiles.active_session_id = TAB_SESSION_ID & last_seen_at.
+   5. If user is "mimi" (Cloud Mode), invokes notify-email ("active").
+   6. App subscribes to Realtime, starts 10s heartbeat, and calls refreshAll().
+
+B. Capture -> Edit -> Send Snap
+   1. CameraView captures photo (Canvas JPEG) or video (MediaRecorder WebM/MP4)
+      OR user picks a file from Gallery.
+   2. CapturedDraft opens SnapEditor.
+   3. User draws, adds emoji stickers, writes caption, chooses timer (1-10s/∞).
+   4. SnapEditor.bakeFinalBlob() produces final Blob (flattens photo overlays).
+   5. App.handleSendSnap():
+      a. Uploads Blob to Storage ("snap_photo/<uuid>.jpg" or snap_video).
+      b. Inserts row into `messages` (saved: true).
+      c. Calls recordSnapForStreak() to update singleton `streaks` row.
+      d. Fires notify-email if sender is "mimi".
+      e. Saves a permanent copy to sender's `memories`.
+      f. Plays send chime, discards draft, switches to Snaps tab, refreshes.
+   6. Partner receives postgres_changes event -> refreshAll() -> receive chime
+      & "New Snap received!" toast.
+
+C. Open & View Snap
+   1. Partner taps snap card in ChatView -> SnapViewer opens.
+   2. resolveMediaUrl() fetches/caches 1-hour signed URL (or IndexedDB URL).
+   3. Countdown progresses (hold-to-pause supported).
+   4. Optional Save downloads resolved URL -> uploads copy to viewer's Memories
+      and sets message.saved = true.
+   5. Screenshot shortcut sets screenshot_alerted = true + inserts system alert.
+   6. Close/finish updates message.opened_at (or replayed_at if replay).
+
+D. Post & View 24h Story
+   1. From SnapEditor -> Story uploads Blob to "stories/<uuid>.<ext>", inserts
+      `stories` row with expires_at = now + 24h, and saves copy to Memories.
+   2. Partner opens StoriesView -> segmented viewer auto-sets
+      viewed_by_partner_at and allows toggling a heart reaction (reaction='❤️').
+
+E. Snap Map & Mood Update
+   1. User taps "Update Pin" -> Geolocation API -> updateMyProfile({ lat, lng,
+      location_updated_at }).
+   2. User picks mood -> updateMyProfile({ mood_emoji, mood_label }).
+   3. Realtime sync updates partner's Leaflet marker & Haversine distance badge.
+
+
+12. PWA, BUILD, ENVIRONMENT & DEPLOYMENT
+================================================================================
+Scripts (package.json):
+  - npm run dev      : Vite dev server on port 5173 (bound to LAN via --host)
+  - npm run build    : TypeScript project check (tsc -b) + Vite bundle (dist/)
+  - npm run preview  : Serve production dist/ locally on --host
+
+Environment Variables (.env.example):
+  Frontend (exposed to browser via Vite):
+  - VITE_SUPABASE_URL      : Supabase project URL (blank = Local Demo Mode)
+  - VITE_SUPABASE_ANON_KEY : Supabase anon/public key
+  - VITE_INVITE_CODE       : Optional code checked in signUpWithUsername()
+
+  Server-Side Only (Supabase Secrets — NEVER prefix with VITE_):
+  - GOOGLE_SCRIPT_WEBHOOK_URL : Deployed Google Apps Script Web App URL (/exec)
+  - WEBHOOK_SECRET            : Optional shared secret between Edge Fn & GAS
+  - NOTIFY_EMAIL_TO           : Recipient email for Mimi activity alerts
+
+  (Legacy SMTP vars listed in .env.example & SUPABASE_SETUP.md are unused by
+   the current notify-email/index.ts implementation.)
+
+Service Worker Caching (public/sw.js):
+  - Cache name: "duosnap-v1".
+  - Pre-caches app shell: '/', '/index.html', '/manifest.webmanifest', '/icon.svg'.
+  - Fetch strategy: Network-first for same-origin GET requests; updates cache
+    on ok responses for document/image/style/script; falls back to cached entry
+    or '/index.html' when offline.
+  - Cleans old cache versions on activate and skips waiting immediately.
+
+Hosting Requirement:
+  - Camera, microphone, GPS geolocation, and WebRTC require HTTPS on mobile
+    browsers (or http://localhost on desktop). Standard deployment targets are
+    Vercel or Netlify with the VITE_* env vars configured.
+
+
+13. DORMANT / PREPARED INFRASTRUCTURE (NOT MOUNTED IN ACTIVE UI)
+================================================================================
+Several complete modules and schema columns remain in the codebase to support
+optional future reactivation without schema migrations:
+  - Voice/Video Calling : src/hooks/useCall.ts (RTCPeerConnection + Google STUN
+                          servers + ICE candidate queuing + call logging) and
+                          src/components/CallOverlay.tsx exist but are not
+                          imported in App.tsx or ChatView.tsx.
+  - Camera Filters      : CAMERA_FILTERS preset array in src/lib/constants.ts
+                          is not currently applied inside CameraView.tsx.
+  - Ephemeral Text Chat : MessageKind supports 'text', 'voice', 'story_reply',
+                          'call'; clearEphemeralSeenMessages(), reply_to_id,
+                          reaction, and retention_mode are unused in Snap-Only
+                          UI.
+  - Public Signup Flow  : signUpWithUsername() + localSignUp() + INVITE_CODE
+                          check exist in backend.ts/localStore.ts, unused by
+                          login-only AuthScreen.tsx.
+  - Demo Quick-Seed     : startLocalDemo() and listLocalAccounts() are unused
+                          by AuthScreen (demo accounts auto-seed when typing
+                          "buggu" or "mimi" on login in Local Mode).
+  - Privacy Toggles     : profiles.ghost_mode, profiles.my_eyes_only_pin_hash,
+                          and memories.my_eyes_only exist in schema/types but
+                          are not exposed in current UI components.
+  - Avatar Upload Note  : Avatars are stored as base64 JPEG data URLs in
+                          profiles.avatar_url; MapView interpolates avatar_url
+                          and mood/display_name into Leaflet divIcon HTML.
+
+================================================================================
+                              END OF DOCUMENT
+================================================================================
