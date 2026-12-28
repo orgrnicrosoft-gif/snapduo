@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import { Crosshair, LocateFixed, Navigation, Radio, Users } from 'lucide-react';
+import { LocateFixed, Navigation, Radio, Users } from 'lucide-react';
 import type { Profile } from '../types';
 import { MOOD_OPTIONS } from '../lib/constants';
 import { distanceKm, formatTimeShort } from '../lib/media';
@@ -13,9 +13,8 @@ interface MapViewProps {
   onUpdateMood: (emoji: string, label: string) => Promise<void>;
 }
 
-const MIN_MOVE_KM = 0.015; // 15 meters threshold for live writes
+const MIN_MOVE_KM = 0.01; // 10 meters threshold for live writes
 const MIN_WRITE_INTERVAL_MS = 8_000; // throttle DB writes to max 1 every 8s
-const COARSE_ACCURACY_M = 1500; // >1.5 km is typically ISP/IP city-level guess
 
 function escapeHtml(text: string): string {
   return text
@@ -32,11 +31,6 @@ function formatDistance(km: number): string {
   if (meters < 1000) return `${meters} m`;
   if (km < 100) return `${km.toFixed(1)} km`;
   return `${Math.round(km)} km`;
-}
-
-function formatAccuracy(meters: number): string {
-  if (meters < 1000) return `±${Math.round(meters)}m`;
-  return `±${(meters / 1000).toFixed(1)}km`;
 }
 
 function makeAvatarMarkerIcon(profile: Profile, isMe: boolean, offsetX = 0): L.DivIcon {
@@ -110,25 +104,17 @@ export function MapView({
   const partnerMarkerRef = useRef<L.Marker | null>(null);
   const lineRef = useRef<L.Polyline | null>(null);
   const distMarkerRef = useRef<L.Marker | null>(null);
-  const accuracyCircleRef = useRef<L.Circle | null>(null);
   const watchIdRef = useRef<number | null>(null);
   const lastWriteRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
-  const bestAccuracyRef = useRef<number | null>(null);
-  const manualPinLockRef = useRef(false);
   const hasAutoFittedRef = useRef(false);
   const onUpdateLocationRef = useRef(onUpdateLocation);
-  const pickModeRef = useRef(false);
 
   onUpdateLocationRef.current = onUpdateLocation;
 
   const [locating, setLocating] = useState(false);
   const [liveActive, setLiveActive] = useState(false);
-  const [myAccuracy, setMyAccuracy] = useState<number | null>(null);
-  const [pickMode, setPickMode] = useState(false);
   const [showMoods, setShowMoods] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  pickModeRef.current = pickMode;
 
   const hasMe = me.lat != null && me.lng != null;
   const hasPartner = Boolean(partner && partner.lat != null && partner.lng != null);
@@ -139,7 +125,7 @@ export function MapView({
     : null;
   const distLabel = dist !== null ? formatDistance(dist) : null;
 
-  const flashStatus = useCallback((msg: string, ms = 2400) => {
+  const flashStatus = useCallback((msg: string, ms = 2200) => {
     setStatusMsg(msg);
     window.setTimeout(() => {
       setStatusMsg((curr) => (curr === msg ? null : curr));
@@ -167,43 +153,20 @@ export function MapView({
     }
   }, [me.lat, me.lng, partner?.lat, partner?.lng]);
 
-  // Persist a coordinate update with smart throttling + accuracy guard
-  const commitLocation = useCallback(
-    async (lat: number, lng: number, accuracy: number | null, force: boolean) => {
-      if (accuracy !== null) {
-        setMyAccuracy(accuracy);
-      }
-
-      if (!force) {
-        if (manualPinLockRef.current) return;
-        const bestAcc = bestAccuracyRef.current;
-        // Don't let coarse ISP IP guesses overwrite a precise GPS/manual pin
-        if (
-          accuracy !== null &&
-          accuracy > COARSE_ACCURACY_M &&
-          bestAcc !== null &&
-          bestAcc < accuracy / 2
-        ) {
+  const commitLocation = useCallback(async (lat: number, lng: number, force: boolean) => {
+    if (!force) {
+      const prev = lastWriteRef.current;
+      if (prev) {
+        const movedKm = distanceKm(prev.lat, prev.lng, lat, lng);
+        const elapsed = Date.now() - prev.ts;
+        if (movedKm < MIN_MOVE_KM || elapsed < MIN_WRITE_INTERVAL_MS) {
           return;
         }
-        const prev = lastWriteRef.current;
-        if (prev) {
-          const movedKm = distanceKm(prev.lat, prev.lng, lat, lng);
-          const elapsed = Date.now() - prev.ts;
-          if (movedKm < MIN_MOVE_KM || elapsed < MIN_WRITE_INTERVAL_MS) {
-            return;
-          }
-        }
       }
-
-      if (accuracy !== null && (bestAccuracyRef.current === null || accuracy < bestAccuracyRef.current)) {
-        bestAccuracyRef.current = accuracy;
-      }
-      lastWriteRef.current = { lat, lng, ts: Date.now() };
-      await onUpdateLocationRef.current(lat, lng);
-    },
-    []
-  );
+    }
+    lastWriteRef.current = { lat, lng, ts: Date.now() };
+    await onUpdateLocationRef.current(lat, lng);
+  }, []);
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -220,17 +183,6 @@ export function MapView({
       maxZoom: 19,
     }).addTo(map);
 
-    map.on('click', (ev: L.LeafletMouseEvent) => {
-      if (!pickModeRef.current) return;
-      manualPinLockRef.current = true;
-      bestAccuracyRef.current = 5;
-      setPickMode(false);
-      setMyAccuracy(5);
-      commitLocation(ev.latlng.lat, ev.latlng.lng, 5, true)
-        .then(() => flashStatus('Exact pin set on map!'))
-        .catch(() => flashStatus('Could not save pin.'));
-    });
-
     mapRef.current = map;
     return () => {
       map.remove();
@@ -239,19 +191,10 @@ export function MapView({
       partnerMarkerRef.current = null;
       lineRef.current = null;
       distMarkerRef.current = null;
-      accuracyCircleRef.current = null;
     };
-  }, [commitLocation, flashStatus]);
+  }, []);
 
-  // Toggle crosshair cursor when manually dropping a pin
-  useEffect(() => {
-    const container = mapRef.current?.getContainer();
-    if (container) {
-      container.style.cursor = pickMode ? 'crosshair' : '';
-    }
-  }, [pickMode]);
-
-  // Smoothly update markers, connecting line, distance badge, and accuracy ring
+  // Smoothly update both markers, dashed line, and midpoint distance pill
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -260,7 +203,6 @@ export function MapView({
     const meOffset = tooClose ? -30 : 0;
     const partnerOffset = tooClose ? 30 : 0;
 
-    // My marker (smooth move via setLatLng)
     if (hasMe) {
       const icon = makeAvatarMarkerIcon(me, true, meOffset);
       if (meMarkerRef.current) {
@@ -276,27 +218,6 @@ export function MapView({
       meMarkerRef.current = null;
     }
 
-    // Accuracy circle around my pin when coarse (> 35m)
-    if (hasMe && myAccuracy !== null && myAccuracy > 35 && !pickMode) {
-      if (accuracyCircleRef.current) {
-        accuracyCircleRef.current.setLatLng([me.lat!, me.lng!]).setRadius(myAccuracy);
-      } else {
-        accuracyCircleRef.current = L.circle([me.lat!, me.lng!], {
-          radius: myAccuracy,
-          color: '#FFFC00',
-          weight: 1,
-          opacity: 0.45,
-          fillColor: '#FFFC00',
-          fillOpacity: 0.08,
-          interactive: false,
-        }).addTo(map);
-      }
-    } else if (accuracyCircleRef.current) {
-      accuracyCircleRef.current.remove();
-      accuracyCircleRef.current = null;
-    }
-
-    // Partner marker
     if (hasPartner && partner) {
       const icon = makeAvatarMarkerIcon(partner, false, partnerOffset);
       if (partnerMarkerRef.current) {
@@ -312,7 +233,6 @@ export function MapView({
       partnerMarkerRef.current = null;
     }
 
-    // Dashed connecting line
     if (bothOnMap && !tooClose) {
       const coords: L.LatLngExpression[] = [
         [me.lat!, me.lng!],
@@ -334,7 +254,6 @@ export function MapView({
       lineRef.current = null;
     }
 
-    // Midpoint distance pill
     if (bothOnMap && distLabel) {
       const midLat = (me.lat! + partner!.lat!) / 2;
       const midLng = (me.lng! + partner!.lng!) / 2;
@@ -356,7 +275,6 @@ export function MapView({
       distMarkerRef.current = null;
     }
 
-    // Auto-frame only once when pins first appear on an active map (don't fight panning)
     if (active && !hasAutoFittedRef.current && (hasMe || hasPartner)) {
       hasAutoFittedRef.current = true;
       fitBothOrOne();
@@ -375,7 +293,6 @@ export function MapView({
     me.avatar_emoji,
     me.avatar_color,
     me.avatar_url,
-    myAccuracy,
     partner?.lat,
     partner?.lng,
     partner?.mood_emoji,
@@ -383,7 +300,6 @@ export function MapView({
     partner?.avatar_emoji,
     partner?.avatar_color,
     partner?.avatar_url,
-    pickMode,
   ]);
 
   // Re-measure map container & fit pins cleanly whenever switching back to Map tab
@@ -398,26 +314,32 @@ export function MapView({
     return () => window.clearTimeout(id);
   }, [active, fitBothOrOne]);
 
-  // Live GPS tracking while Map tab is active
+  // Automatically fetch latest location + stream live updates while Map tab is active
   useEffect(() => {
     if (!active || !navigator.geolocation) {
       setLiveActive(false);
       return;
     }
 
+    // Grab the latest reading immediately on opening Map
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLiveActive(true);
+        commitLocation(pos.coords.latitude, pos.coords.longitude, true).catch(() => {});
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+    );
+
     const id = navigator.geolocation.watchPosition(
       (pos) => {
         setLiveActive(true);
-        const { latitude, longitude, accuracy } = pos.coords;
-        commitLocation(latitude, longitude, accuracy, false).catch(() => {});
-        if (accuracy > COARSE_ACCURACY_M && !manualPinLockRef.current) {
-          setMyAccuracy(accuracy);
-        }
+        commitLocation(pos.coords.latitude, pos.coords.longitude, false).catch(() => {});
       },
       () => {
         setLiveActive(false);
       },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
     );
     watchIdRef.current = id;
 
@@ -435,20 +357,14 @@ export function MapView({
       flashStatus('Location unavailable on this browser.');
       return;
     }
-    manualPinLockRef.current = false;
-    setPickMode(false);
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
-          const { latitude, longitude, accuracy } = pos.coords;
-          await commitLocation(latitude, longitude, accuracy, true);
-          mapRef.current?.flyTo([latitude, longitude], accuracy > COARSE_ACCURACY_M ? 12 : 15, { duration: 0.45 });
-          if (accuracy > COARSE_ACCURACY_M) {
-            flashStatus(`Low accuracy (${formatAccuracy(accuracy)}) — laptop IP guess. Tap Set Pin to adjust.`, 4000);
-          } else {
-            flashStatus(`Live pin updated (${formatAccuracy(accuracy)})`);
-          }
+          const { latitude, longitude } = pos.coords;
+          await commitLocation(latitude, longitude, true);
+          mapRef.current?.flyTo([latitude, longitude], 15, { duration: 0.45 });
+          flashStatus('Location updated!');
         } catch {
           flashStatus('Could not save location.');
         } finally {
@@ -457,7 +373,7 @@ export function MapView({
       },
       () => {
         setLocating(false);
-        flashStatus('Allow GPS permission or tap Set Pin to place manually.', 3000);
+        flashStatus('Allow location permission to update your pin.', 2600);
       },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 }
     );
@@ -466,7 +382,7 @@ export function MapView({
   const focusUser = (target: Profile | null, isMe: boolean) => {
     if (!target || target.lat == null || target.lng == null) {
       if (isMe) handleForceRefresh();
-      else flashStatus(`${target?.display_name || 'Partner'} hasn't shared a pin yet.`);
+      else flashStatus(`${target?.display_name || 'Partner'} hasn't shared a location yet.`);
       return;
     }
     mapRef.current?.flyTo([target.lat, target.lng], 15, { duration: 0.5 });
@@ -532,13 +448,7 @@ export function MapView({
             <MiniAvatar profile={me} isMe />
             <span>You</span>
             <span className={`text-[10px] ${hasMe ? 'text-[#FFFC00]' : 'text-zinc-500'}`}>
-              {hasMe
-                ? myAccuracy !== null && myAccuracy > COARSE_ACCURACY_M
-                  ? `· ${formatAccuracy(myAccuracy)}`
-                  : liveActive
-                  ? '· Live'
-                  : '· On map'
-                : '· Pin me'}
+              {hasMe ? (liveActive ? '· Live' : '· On map') : '· Locating'}
             </span>
           </button>
 
@@ -555,18 +465,11 @@ export function MapView({
               <MiniAvatar profile={partner} isMe={false} />
               <span className="max-w-[78px] truncate">{partner.display_name}</span>
               <span className={`text-[10px] ${partnerFresh ? 'text-emerald-400' : hasPartner ? 'text-[#00A8FF]' : 'text-zinc-500'}`}>
-                {partnerFresh ? '· Live' : hasPartner ? '· On map' : '· No pin yet'}
+                {partnerFresh ? '· Live' : hasPartner ? '· On map' : '· No location yet'}
               </span>
             </button>
           )}
         </div>
-
-        {/* Pick mode banner */}
-        {pickMode && (
-          <div className="pointer-events-auto bg-[#FFFC00] text-black text-[11px] font-extrabold px-3.5 py-2 rounded-full text-center shadow-lg">
-            Tap anywhere on the map to place your exact pin
-          </div>
-        )}
       </div>
 
       {/* Bottom Controls Card */}
@@ -594,54 +497,35 @@ export function MapView({
           </div>
         )}
 
-        <div className="bg-zinc-950/92 backdrop-blur-xl border border-white/10 rounded-3xl p-2.5 flex items-center justify-between gap-2 shadow-2xl">
+        <div className="bg-zinc-950/92 backdrop-blur-xl border border-white/10 rounded-3xl p-3 flex items-center justify-between gap-2 shadow-2xl">
           <button
             type="button"
             onClick={() => setShowMoods((v) => !v)}
-            className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-2 rounded-2xl bg-zinc-900 border border-zinc-800 text-left active:scale-[0.98] transition"
+            className="flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-zinc-900 border border-zinc-800 text-left active:scale-[0.98] transition"
           >
-            <span className="text-xl shrink-0">{me.mood_emoji}</span>
+            <span className="text-2xl shrink-0">{me.mood_emoji}</span>
             <div className="min-w-0">
               <p className="text-xs font-extrabold text-white truncate">{me.mood_label}</p>
-              <p className="text-[10px] text-zinc-400">Mood</p>
+              <p className="text-[10px] text-zinc-400">Tap to change mood</p>
             </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setPickMode((v) => !v);
-              setShowMoods(false);
-            }}
-            className={`shrink-0 flex items-center gap-1 px-3 py-3 rounded-2xl border text-[11px] font-extrabold active:scale-95 transition ${
-              pickMode
-                ? 'bg-white text-black border-white'
-                : 'bg-zinc-900 text-zinc-200 border-zinc-700'
-            }`}
-            title="Tap map to fix inaccurate laptop location"
-          >
-            <Crosshair className="w-4 h-4" />
-            {pickMode ? 'Cancel' : 'Set Pin'}
           </button>
 
           <button
             type="button"
             onClick={handleForceRefresh}
             disabled={locating}
-            className="shrink-0 flex items-center gap-1.5 px-3.5 py-3 rounded-2xl bg-[#FFFC00] text-black text-[11px] font-extrabold active:scale-95 transition disabled:opacity-60"
+            className="shrink-0 flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-[#FFFC00] text-black text-xs font-extrabold active:scale-95 transition disabled:opacity-60"
           >
             <LocateFixed className={`w-4 h-4 ${locating ? 'animate-spin' : ''}`} />
             {locating ? 'Locating' : 'Update'}
           </button>
         </div>
 
-        {(statusMsg || !hasPartner || (myAccuracy !== null && myAccuracy > COARSE_ACCURACY_M && !manualPinLockRef.current) || partner?.location_updated_at) && (
+        {(statusMsg || !hasPartner || partner?.location_updated_at) && (
           <div className="text-center">
             <span className="px-3 py-1 rounded-full bg-black/80 text-[10px] font-semibold text-zinc-300">
               {statusMsg ||
-                (myAccuracy !== null && myAccuracy > COARSE_ACCURACY_M && !manualPinLockRef.current
-                  ? `Laptop IP guess (${formatAccuracy(myAccuracy)}) — tap Set Pin for exact spot`
-                  : !hasPartner && partner
+                (!hasPartner && partner
                   ? `Waiting for ${partner.display_name} to open Map`
                   : partner?.location_updated_at
                   ? `${partner.display_name} ${partnerFresh ? 'live · updated' : 'updated'} ${formatTimeShort(partner.location_updated_at)}`
