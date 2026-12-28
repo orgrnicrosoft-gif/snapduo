@@ -150,13 +150,23 @@ function notifyMimiEvent(event: string, detail?: string): void {
   if (!isCloudConfigured || !supabase) return;
   if ((currentSessionUsername || '').toLowerCase() !== 'mimi') return;
 
-  if (event === 'active' || event === 'location') {
-    const key = event === 'active' ? LAST_ACTIVE_NOTIFY_KEY : LAST_LOCATION_NOTIFY_KEY;
-    const cooldown = event === 'active' ? ACTIVE_NOTIFY_COOLDOWN_MS : LOCATION_NOTIFY_COOLDOWN_MS;
+  const cooldownKey =
+    event === 'active'
+      ? LAST_ACTIVE_NOTIFY_KEY
+      : event === 'location'
+      ? LAST_LOCATION_NOTIFY_KEY
+      : null;
+  const cooldownMs =
+    event === 'active'
+      ? ACTIVE_NOTIFY_COOLDOWN_MS
+      : event === 'location'
+      ? LOCATION_NOTIFY_COOLDOWN_MS
+      : 0;
+
+  if (cooldownKey) {
     try {
-      const last = Number(sessionStorage.getItem(key) || 0);
-      if (Date.now() - last < cooldown) return;
-      sessionStorage.setItem(key, String(Date.now()));
+      const last = Number(sessionStorage.getItem(cooldownKey) || 0);
+      if (Date.now() - last < cooldownMs) return;
     } catch {
       // continue if sessionStorage unavailable
     }
@@ -169,6 +179,12 @@ function notifyMimiEvent(event: string, detail?: string): void {
         console.error('[notify-email] failed:', error);
       } else if (data && data.ok === false) {
         console.error('[notify-email] rejected:', data);
+      } else if (cooldownKey) {
+        try {
+          sessionStorage.setItem(cooldownKey, String(Date.now()));
+        } catch {
+          // ignore
+        }
       }
     })
     .catch((err) => {

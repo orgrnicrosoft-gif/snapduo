@@ -37,7 +37,7 @@ import {
   HEARTBEAT_INTERVAL_MS,
   TAB_SESSION_ID,
 } from './lib/sessionLock';
-import { playUiSound } from './lib/media';
+import { distanceKm, playUiSound } from './lib/media';
 import { isCloudConfigured, isSqliteMode } from './lib/supabase';
 import { PhoneShell } from './components/PhoneShell';
 import { AuthScreen } from './components/AuthScreen';
@@ -67,8 +67,10 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [liveLocActive, setLiveLocActive] = useState(false);
 
   const prevMsgCountRef = useRef<number>(0);
+  const lastLocWriteRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
 
   const me = useMemo(() => profiles.find((p) => p.id === myId) || null, [profiles, myId]);
   const partner = useMemo(() => profiles.find((p) => p.id !== myId) || null, [profiles, myId]);
@@ -238,6 +240,78 @@ export default function App() {
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
+    };
+  }, [myId, refreshAll]);
+
+  // Global auto-location tracking whenever logged in (keeps both users' latest locations updated)
+  useEffect(() => {
+    if (!myId || typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLiveLocActive(false);
+      return;
+    }
+
+    lastLocWriteRef.current = null;
+    let cancelled = false;
+
+    const saveLocation = (lat: number, lng: number, force: boolean) => {
+      if (cancelled) return;
+      const now = Date.now();
+      const prev = lastLocWriteRef.current;
+      if (!force && prev) {
+        const movedKm = distanceKm(prev.lat, prev.lng, lat, lng);
+        const elapsed = now - prev.ts;
+        const movedEnough = movedKm >= 0.015 && elapsed >= 15_000;
+        const heartbeatDue = elapsed >= 120_000;
+        if (!movedEnough && !heartbeatDue) return;
+      }
+      lastLocWriteRef.current = { lat, lng, ts: now };
+      updateMyProfile(myId, { lat, lng, location_updated_at: new Date().toISOString() })
+        .then(() => {
+          if (!cancelled) refreshAll(myId);
+        })
+        .catch(() => {});
+    };
+
+    const grabLatest = () => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (cancelled) return;
+          setLiveLocActive(true);
+          saveLocation(pos.coords.latitude, pos.coords.longitude, true);
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+      );
+    };
+
+    grabLatest();
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (cancelled) return;
+        setLiveLocActive(true);
+        saveLocation(pos.coords.latitude, pos.coords.longitude, false);
+      },
+      () => {
+        if (!cancelled) setLiveLocActive(false);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        grabLatest();
+      }
+    };
+    window.addEventListener('online', onResume);
+    document.addEventListener('visibilitychange', onResume);
+
+    return () => {
+      cancelled = true;
+      navigator.geolocation.clearWatch(watchId);
+      window.removeEventListener('online', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+      setLiveLocActive(false);
     };
   }, [myId, refreshAll]);
 
@@ -460,7 +534,9 @@ export default function App() {
             me={me}
             partner={partner}
             active={activeTab === 'map'}
+            liveActive={liveLocActive}
             onUpdateLocation={async (lat, lng) => {
+              lastLocWriteRef.current = { lat, lng, ts: Date.now() };
               await updateMyProfile(me.id, { lat, lng, location_updated_at: new Date().toISOString() });
               await refreshAll(me.id);
             }}

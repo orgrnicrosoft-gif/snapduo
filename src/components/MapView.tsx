@@ -9,12 +9,10 @@ interface MapViewProps {
   me: Profile;
   partner: Profile | null;
   active: boolean;
+  liveActive?: boolean;
   onUpdateLocation: (lat: number, lng: number) => Promise<void>;
   onUpdateMood: (emoji: string, label: string) => Promise<void>;
 }
-
-const MIN_MOVE_KM = 0.01; // 10 meters threshold for live writes
-const MIN_WRITE_INTERVAL_MS = 8_000; // throttle DB writes to max 1 every 8s
 
 function escapeHtml(text: string): string {
   return text
@@ -95,6 +93,7 @@ export function MapView({
   me,
   partner,
   active,
+  liveActive = false,
   onUpdateLocation,
   onUpdateMood,
 }: MapViewProps) {
@@ -104,15 +103,12 @@ export function MapView({
   const partnerMarkerRef = useRef<L.Marker | null>(null);
   const lineRef = useRef<L.Polyline | null>(null);
   const distMarkerRef = useRef<L.Marker | null>(null);
-  const watchIdRef = useRef<number | null>(null);
-  const lastWriteRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
   const hasAutoFittedRef = useRef(false);
   const onUpdateLocationRef = useRef(onUpdateLocation);
 
   onUpdateLocationRef.current = onUpdateLocation;
 
   const [locating, setLocating] = useState(false);
-  const [liveActive, setLiveActive] = useState(false);
   const [showMoods, setShowMoods] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -153,18 +149,7 @@ export function MapView({
     }
   }, [me.lat, me.lng, partner?.lat, partner?.lng]);
 
-  const commitLocation = useCallback(async (lat: number, lng: number, force: boolean) => {
-    if (!force) {
-      const prev = lastWriteRef.current;
-      if (prev) {
-        const movedKm = distanceKm(prev.lat, prev.lng, lat, lng);
-        const elapsed = Date.now() - prev.ts;
-        if (movedKm < MIN_MOVE_KM || elapsed < MIN_WRITE_INTERVAL_MS) {
-          return;
-        }
-      }
-    }
-    lastWriteRef.current = { lat, lng, ts: Date.now() };
+  const commitLocation = useCallback(async (lat: number, lng: number) => {
     await onUpdateLocationRef.current(lat, lng);
   }, []);
 
@@ -314,44 +299,6 @@ export function MapView({
     return () => window.clearTimeout(id);
   }, [active, fitBothOrOne]);
 
-  // Automatically fetch latest location + stream live updates while Map tab is active
-  useEffect(() => {
-    if (!active || !navigator.geolocation) {
-      setLiveActive(false);
-      return;
-    }
-
-    // Grab the latest reading immediately on opening Map
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLiveActive(true);
-        commitLocation(pos.coords.latitude, pos.coords.longitude, true).catch(() => {});
-      },
-      () => {},
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
-    );
-
-    const id = navigator.geolocation.watchPosition(
-      (pos) => {
-        setLiveActive(true);
-        commitLocation(pos.coords.latitude, pos.coords.longitude, false).catch(() => {});
-      },
-      () => {
-        setLiveActive(false);
-      },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
-    );
-    watchIdRef.current = id;
-
-    return () => {
-      if (watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
-      setLiveActive(false);
-    };
-  }, [active, commitLocation]);
-
   const handleForceRefresh = useCallback(() => {
     if (!navigator.geolocation) {
       flashStatus('Location unavailable on this browser.');
@@ -362,7 +309,7 @@ export function MapView({
       async (pos) => {
         try {
           const { latitude, longitude } = pos.coords;
-          await commitLocation(latitude, longitude, true);
+          await commitLocation(latitude, longitude);
           mapRef.current?.flyTo([latitude, longitude], 15, { duration: 0.45 });
           flashStatus('Location updated!');
         } catch {
