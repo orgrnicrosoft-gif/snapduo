@@ -3,6 +3,8 @@ import {
   Camera,
   Flame,
   ImagePlus,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   Video,
   Zap,
@@ -26,6 +28,12 @@ interface CameraViewProps {
 const MAX_VIDEO_SEC = 15;
 const RING_RADIUS = 41;
 const RING_CIRC = 2 * Math.PI * RING_RADIUS;
+const DEFAULT_MIN_ZOOM = 1;
+const DEFAULT_MAX_ZOOM = 4;
+
+interface ZoomCapabilities {
+  zoom?: { min: number; max: number; step?: number };
+}
 
 export function CameraView({
   me,
@@ -46,6 +54,8 @@ export function CameraView({
   const holdTimeoutRef = useRef<number | null>(null);
   const isHoldingRef = useRef(false);
   const lastTapRef = useRef<number>(0);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef<number>(1);
 
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
   const [flash, setFlash] = useState(false);
@@ -55,6 +65,13 @@ export function CameraView({
   const [recording, setRecording] = useState(false);
   const [recordProgress, setRecordProgress] = useState(0); // 0..1
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
+
+  // Zoom state (hardware zoom when supported, digital zoom fallback everywhere else)
+  const [zoom, setZoom] = useState(1);
+  const [minZoom, setMinZoom] = useState(DEFAULT_MIN_ZOOM);
+  const [maxZoom, setMaxZoom] = useState(DEFAULT_MAX_ZOOM);
+  const [hwZoom, setHwZoom] = useState(false);
 
   const stopStream = useCallback(() => {
     if (streamRef.current) {
@@ -62,6 +79,52 @@ export function CameraView({
       streamRef.current = null;
     }
   }, []);
+
+  const detectZoomSupport = useCallback((stream: MediaStream) => {
+    const track = stream.getVideoTracks()[0];
+    if (!track || typeof track.getCapabilities !== 'function') {
+      setHwZoom(false);
+      setMinZoom(DEFAULT_MIN_ZOOM);
+      setMaxZoom(DEFAULT_MAX_ZOOM);
+      setZoom(1);
+      return;
+    }
+    try {
+      const caps = track.getCapabilities() as ZoomCapabilities;
+      if (caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min) {
+        const min = Math.max(0.5, Number(caps.zoom.min.toFixed(1)));
+        const max = Math.min(8, Number(caps.zoom.max.toFixed(1)));
+        const initial = Math.min(max, Math.max(min, 1));
+        setHwZoom(true);
+        setMinZoom(min);
+        setMaxZoom(max);
+        setZoom(initial);
+        return;
+      }
+    } catch {
+      // Fall back to digital zoom
+    }
+    setHwZoom(false);
+    setMinZoom(DEFAULT_MIN_ZOOM);
+    setMaxZoom(DEFAULT_MAX_ZOOM);
+    setZoom(1);
+  }, []);
+
+  const applyZoom = useCallback(
+    (rawZoom: number) => {
+      const clamped = Math.min(maxZoom, Math.max(minZoom, Number(rawZoom.toFixed(2))));
+      setZoom(clamped);
+      if (hwZoom && streamRef.current) {
+        const track = streamRef.current.getVideoTracks()[0];
+        if (track && typeof track.applyConstraints === 'function') {
+          track
+            .applyConstraints({ advanced: [{ zoom: clamped } as MediaTrackConstraintSet] })
+            .catch(() => {});
+        }
+      }
+    },
+    [hwZoom, maxZoom, minZoom]
+  );
 
   const startCamera = useCallback(
     async (mode: 'user' | 'environment') => {
@@ -71,12 +134,15 @@ export function CameraView({
         setCameraError('Camera API unavailable. You can still upload from gallery.');
         return;
       }
+      // Request native sensor field-of-view (no forced portrait crop!)
+      const videoConstraint: MediaTrackConstraints = { facingMode: mode };
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: mode, width: { ideal: 1080 }, height: { ideal: 1920 } },
+          video: videoConstraint,
           audio: true,
         });
         streamRef.current = stream;
+        detectZoomSupport(stream);
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
@@ -85,10 +151,11 @@ export function CameraView({
         // Retry video-only if mic denied
         try {
           const vStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: mode },
+            video: videoConstraint,
             audio: false,
           });
           streamRef.current = vStream;
+          detectZoomSupport(vStream);
           if (videoRef.current) {
             videoRef.current.srcObject = vStream;
             await videoRef.current.play().catch(() => {});
@@ -98,7 +165,7 @@ export function CameraView({
         }
       }
     },
-    [stopStream]
+    [detectZoomSupport, stopStream]
   );
 
   useEffect(() => {
@@ -125,6 +192,30 @@ export function CameraView({
     }
   };
 
+  // Pinch-to-zoom touch handlers
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDistRef.current = Math.hypot(dx, dy);
+      pinchStartZoomRef.current = zoom;
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchStartDistRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const scale = dist / pinchStartDistRef.current;
+      applyZoom(pinchStartZoomRef.current * scale);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    pinchStartDistRef.current = null;
+  };
+
   const capturePhoto = useCallback(async () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
@@ -137,15 +228,27 @@ export function CameraView({
     triggerHaptic(15);
     playUiSound('shutter', me.sound_enabled);
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    canvas.width = vw;
+    canvas.height = vh;
     const ctx = canvas.getContext('2d')!;
 
     if (facing === 'user') {
-      ctx.translate(canvas.width, 0);
+      ctx.translate(vw, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    // If using digital zoom, crop the center region so the photo matches the preview
+    if (!hwZoom && zoom > 1.01) {
+      const sw = vw / zoom;
+      const sh = vh / zoom;
+      const sx = (vw - sw) / 2;
+      const sy = (vh - sh) / 2;
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, vw, vh);
+    } else {
+      ctx.drawImage(video, 0, 0, vw, vh);
+    }
 
     setFlashBurst(false);
     canvas.toBlob(
@@ -160,7 +263,7 @@ export function CameraView({
       'image/jpeg',
       0.92
     );
-  }, [facing, flash, me.sound_enabled, onCapture]);
+  }, [facing, flash, hwZoom, me.sound_enabled, onCapture, zoom]);
 
   const stopRecording = useCallback(() => {
     if (recordTimerRef.current) {
@@ -260,19 +363,31 @@ export function CameraView({
 
   const streakCount = streak?.current_streak || 0;
   const strokeOffset = RING_CIRC * (1 - recordProgress);
+  const digitalScale = hwZoom ? 1 : zoom;
+
+  const zoomPresets = Array.from(
+    new Set([minZoom, 1, 2, 3].filter((z) => z >= minZoom && z <= maxZoom))
+  ).sort((a, b) => a - b);
 
   return (
-    <div className="relative flex-1 bg-black overflow-hidden">
-      {/* Live Video Preview (double-tap to flip camera) */}
+    <div
+      className="relative flex-1 bg-black overflow-hidden touch-manipulation"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
+    >
+      {/* Live Video Preview (default Fit = full native wide sensor, zero accidental crop) */}
       <video
         ref={videoRef}
         playsInline
         muted
         autoPlay
         onClick={handlePreviewTap}
-        className="w-full h-full object-cover"
+        className={`w-full h-full ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
         style={{
-          transform: facing === 'user' ? 'scaleX(-1)' : 'none',
+          transform: `${facing === 'user' ? 'scaleX(-1) ' : ''}scale(${digitalScale})`,
+          transformOrigin: 'center center',
         }}
       />
 
@@ -353,6 +468,18 @@ export function CameraView({
           >
             <Video className="w-5 h-5" />
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(6);
+              setFitMode((m) => (m === 'contain' ? 'cover' : 'contain'));
+            }}
+            aria-label={fitMode === 'cover' ? 'Fit full camera frame' : 'Fill screen'}
+            title={fitMode === 'cover' ? 'Fit wide frame' : 'Fill screen'}
+            className="text-white active:scale-90 transition"
+          >
+            {fitMode === 'cover' ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
+          </button>
         </div>
       </div>
 
@@ -371,8 +498,45 @@ export function CameraView({
         </div>
       )}
 
-      {/* Bottom Controls: Shutter Row */}
-      <div className="absolute bottom-0 inset-x-0 pb-4 flex flex-col items-center gap-3 z-20 bg-gradient-to-t from-black/70 via-black/30 to-transparent pt-8">
+      {/* Bottom Controls: Zoom + Shutter Row */}
+      <div className="absolute bottom-0 inset-x-0 pb-4 flex flex-col items-center gap-2.5 z-20 bg-gradient-to-t from-black/75 via-black/30 to-transparent pt-8">
+        {/* Manual Zoom Controls (presets + slider) */}
+        <div className="flex flex-col items-center gap-1.5 w-full px-8">
+          <div className="flex items-center gap-1.5 bg-black/45 backdrop-blur-md px-2 py-1 rounded-full border border-white/10">
+            {zoomPresets.map((z) => {
+              const activePreset = Math.abs(zoom - z) < 0.15;
+              return (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(6);
+                    applyZoom(z);
+                  }}
+                  className={`min-w-[34px] px-2 py-0.5 rounded-full text-[11px] font-extrabold transition ${
+                    activePreset ? 'bg-[#FFFC00] text-black' : 'text-white/85'
+                  }`}
+                >
+                  {z < 1 ? z.toFixed(1) : z}x
+                </button>
+              );
+            })}
+            <span className="text-[10px] font-bold text-white/60 pl-1 pr-1">
+              {zoom.toFixed(1)}x
+            </span>
+          </div>
+          <input
+            type="range"
+            min={minZoom}
+            max={maxZoom}
+            step={0.1}
+            value={zoom}
+            onChange={(e) => applyZoom(Number(e.target.value))}
+            aria-label="Camera zoom"
+            className="w-44 h-1 accent-[#FFFC00] opacity-85"
+          />
+        </div>
+
         <div className="flex items-center justify-center gap-9 w-full px-6">
           {/* Gallery Import */}
           <button
@@ -391,10 +555,12 @@ export function CameraView({
             onMouseUp={handleShutterUp}
             onTouchStart={(e) => {
               e.preventDefault();
+              e.stopPropagation();
               handleShutterDown();
             }}
             onTouchEnd={(e) => {
               e.preventDefault();
+              e.stopPropagation();
               handleShutterUp();
             }}
             aria-label="Capture snap"
@@ -448,7 +614,9 @@ export function CameraView({
         </div>
 
         <p className="text-[10px] font-semibold text-white/75 tracking-wide">
-          {captureMode === 'video' ? 'Tap to record video' : 'Tap photo · Hold video · Double-tap flip'}
+          {captureMode === 'video'
+            ? 'Tap to record · Pinch to zoom'
+            : 'Tap photo · Hold video · Pinch zoom'}
         </p>
       </div>
 
