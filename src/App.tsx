@@ -80,7 +80,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<TabKey>('camera');
   const [draft, setDraft] = useState<CapturedDraft | null>(null);
-  const [viewingSnap, setViewingSnap] = useState<{ msg: Message; isReplay: boolean } | null>(null);
+  const [viewingQueue, setViewingQueue] = useState<{ msgs: Message[]; index: number; isReplay: boolean } | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -158,7 +158,7 @@ export default function App() {
         setMemories([]);
         setStreak(null);
         setDraft(null);
-        setViewingSnap(null);
+        setViewingQueue(null);
         setShowProfile(false);
         lastSeenMsgIdRef.current = null;
         setAuthNotice('This account was opened on another tab or device. Only 1 active session is allowed.');
@@ -397,7 +397,7 @@ export default function App() {
     setMemories([]);
     setStreak(null);
     setDraft(null);
-    setViewingSnap(null);
+    setViewingQueue(null);
     lastSeenMsgIdRef.current = null;
   };
 
@@ -410,7 +410,7 @@ export default function App() {
       await claimUserSession(partner);
       setShowProfile(false);
       setDraft(null);
-      setViewingSnap(null);
+      setViewingQueue(null);
       lastSeenMsgIdRef.current = null;
       setMyId(partner.id);
       await refreshAll(partner.id);
@@ -473,20 +473,50 @@ export default function App() {
     });
   };
 
+  const markSnapViewed = async (msg: Message, isReplay: boolean) => {
+    if (!myId || msg.receiver_id !== myId) return;
+    if (isReplay) {
+      await updateMessage(msg.id, { replayed_at: new Date().toISOString() });
+    } else if (!msg.opened_at) {
+      await updateMessage(msg.id, { opened_at: new Date().toISOString() });
+    }
+  };
+
   const handleCloseSnap = async (finished: boolean) => {
-    if (!viewingSnap || !myId) {
-      setViewingSnap(null);
+    if (!viewingQueue || !myId) {
+      setViewingQueue(null);
       return;
     }
-    const { msg, isReplay } = viewingSnap;
-    setViewingSnap(null);
+    const currentMsg = viewingQueue.msgs[viewingQueue.index];
+    const isReplay = viewingQueue.isReplay;
+    setViewingQueue(null);
 
-    if (finished && msg.receiver_id === myId) {
-      if (isReplay) {
-        await updateMessage(msg.id, { replayed_at: new Date().toISOString() });
-      } else if (!msg.opened_at) {
-        await updateMessage(msg.id, { opened_at: new Date().toISOString() });
-      }
+    if (finished && currentMsg) {
+      await markSnapViewed(currentMsg, isReplay);
+      await refreshAll(myId);
+    }
+  };
+
+  const handleAdvanceSnap = async () => {
+    if (!viewingQueue || !myId) {
+      setViewingQueue(null);
+      return;
+    }
+    const currentMsg = viewingQueue.msgs[viewingQueue.index];
+    const isReplay = viewingQueue.isReplay;
+    const hasMore = viewingQueue.index < viewingQueue.msgs.length - 1;
+
+    if (currentMsg) {
+      markSnapViewed(currentMsg, isReplay).catch(() => {});
+    }
+
+    if (hasMore) {
+      setViewingQueue({
+        ...viewingQueue,
+        index: viewingQueue.index + 1,
+      });
+    } else {
+      setViewingQueue(null);
       await refreshAll(myId);
     }
   };
@@ -599,7 +629,10 @@ export default function App() {
             messages={messages}
             streak={streak}
             onSendGallerySnap={handleGallerySnapFromChat}
-            onOpenSnap={(msg, isReplay) => setViewingSnap({ msg, isReplay })}
+            onOpenSnap={(msg, isReplay) => setViewingQueue({ msgs: [msg], index: 0, isReplay })}
+            onOpenSnapQueue={(msgs, startIndex) =>
+              setViewingQueue({ msgs, index: startIndex, isReplay: false })
+            }
             onOpenCamera={() => setActiveTab('camera')}
             onOpenProfile={() => setShowProfile(true)}
             onStreakUpdated={() => refreshAll(me.id)}
@@ -611,7 +644,7 @@ export default function App() {
             me={me}
             partner={partner}
             streak={streak}
-            active={activeTab === 'camera' && !draft && !viewingSnap && !showProfile}
+            active={activeTab === 'camera' && !draft && !viewingQueue && !showProfile}
             onCapture={setDraft}
             onOpenProfile={() => setShowProfile(true)}
             onOpenChat={() => setActiveTab('chat')}
@@ -672,13 +705,17 @@ export default function App() {
           </div>
         )}
 
-        {/* Snap Disappearing Viewer */}
-        {viewingSnap && (
+        {/* Snap Disappearing Viewer (supports multi-snap one-tap-by-one queue) */}
+        {viewingQueue && viewingQueue.msgs[viewingQueue.index] && (
           <SnapViewer
-            message={viewingSnap.msg}
-            sender={viewingSnap.msg.sender_id === me.id ? me : partner}
-            isReplay={viewingSnap.isReplay}
+            key={viewingQueue.msgs[viewingQueue.index].id}
+            message={viewingQueue.msgs[viewingQueue.index]}
+            sender={viewingQueue.msgs[viewingQueue.index].sender_id === me.id ? me : partner}
+            isReplay={viewingQueue.isReplay}
             soundEnabled={me.sound_enabled}
+            queueIndex={viewingQueue.index}
+            queueTotal={viewingQueue.msgs.length}
+            onNext={handleAdvanceSnap}
             onClose={handleCloseSnap}
             onSaveToMemories={handleSaveReceivedSnap}
             onScreenshotAlert={handleScreenshotAlert}
@@ -732,7 +769,7 @@ export default function App() {
       </div>
 
       {/* Bottom 5-Tab Navigation */}
-      {!draft && !viewingSnap && (
+      {!draft && !viewingQueue && (
         <BottomNav
           activeTab={activeTab}
           onChange={setActiveTab}

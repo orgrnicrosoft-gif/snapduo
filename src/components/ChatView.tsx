@@ -5,6 +5,7 @@ import {
   Flame,
   Hourglass,
   ImagePlus,
+  Play,
   RotateCcw,
   Type,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ interface ChatViewProps {
   streak: StreakState | null;
   onSendGallerySnap: (file: File) => void;
   onOpenSnap: (msg: Message, isReplay: boolean) => void;
+  onOpenSnapQueue?: (msgs: Message[], startIndex: number) => void;
   onOpenCamera: () => void;
   onOpenProfile: () => void;
   onStreakUpdated: () => void;
@@ -47,6 +49,7 @@ export function ChatView({
   streak,
   onSendGallerySnap,
   onOpenSnap,
+  onOpenSnapQueue,
   onOpenCamera,
   onOpenProfile,
   onStreakUpdated,
@@ -58,6 +61,9 @@ export function ChatView({
   // Only show snaps and system alerts (no chat or calls)
   const snapFeed = messages.filter(
     (m) => m.kind === 'snap_photo' || m.kind === 'snap_video' || m.kind === 'system'
+  );
+  const unopenedIncoming = snapFeed.filter(
+    (m) => m.receiver_id === me.id && !m.opened_at && (m.kind === 'snap_photo' || m.kind === 'snap_video') && m.media_path
   );
 
   useEffect(() => {
@@ -113,6 +119,20 @@ export function ChatView({
             </p>
           </div>
         </div>
+
+        {unopenedIncoming.length >= 2 && onOpenSnapQueue && (
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(10);
+              onOpenSnapQueue(unopenedIncoming, 0);
+            }}
+            className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FF2C55] text-white text-xs font-extrabold shadow active:scale-95 transition"
+          >
+            <Play className="w-3.5 h-3.5 fill-white" />
+            Play All ({unopenedIncoming.length})
+          </button>
+        )}
       </div>
 
       {/* Streak Restore / Hourglass Strip */}
@@ -215,7 +235,12 @@ export function ChatView({
                   onClick={() => {
                     if (canOpenSnap) {
                       triggerHaptic(10);
-                      onOpenSnap(msg, isOpened && !isMe);
+                      if (isUnopenedIncoming && onOpenSnapQueue && unopenedIncoming.length > 1) {
+                        const startIdx = unopenedIncoming.findIndex((u) => u.id === msg.id);
+                        onOpenSnapQueue(unopenedIncoming, startIdx >= 0 ? startIdx : 0);
+                      } else {
+                        onOpenSnap(msg, isOpened && !isMe);
+                      }
                     }
                   }}
                   className={`flex-1 min-w-0 flex items-center justify-between px-3.5 py-3 rounded-2xl border transition ${

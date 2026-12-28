@@ -9,7 +9,6 @@ import {
   ZapOff,
 } from 'lucide-react';
 import type { CapturedDraft, Profile, StreakState } from '../types';
-import { CAMERA_FILTERS } from '../lib/constants';
 import { playUiSound, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
 
@@ -54,9 +53,6 @@ export function CameraView({
   const [recording, setRecording] = useState(false);
   const [recordProgress, setRecordProgress] = useState(0); // 0..1
   const [recordSeconds, setRecordSeconds] = useState(0);
-  const [filterId, setFilterId] = useState<string>('normal');
-
-  const activeFilter = CAMERA_FILTERS.find((f) => f.id === filterId) || CAMERA_FILTERS[0];
 
   const stopStream = useCallback(() => {
     if (streamRef.current) {
@@ -143,10 +139,6 @@ export function CameraView({
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d')!;
 
-    // Bake active CSS filter into the captured photo
-    if (activeFilter.css && activeFilter.css !== 'none') {
-      ctx.filter = activeFilter.css;
-    }
     if (facing === 'user') {
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
@@ -166,7 +158,7 @@ export function CameraView({
       'image/jpeg',
       0.92
     );
-  }, [activeFilter.css, facing, flash, me.sound_enabled, onCapture]);
+  }, [facing, flash, me.sound_enabled, onCapture]);
 
   const stopRecording = useCallback(() => {
     if (recordTimerRef.current) {
@@ -279,7 +271,6 @@ export function CameraView({
         className="w-full h-full object-cover"
         style={{
           transform: facing === 'user' ? 'scaleX(-1)' : 'none',
-          filter: activeFilter.css,
         }}
       />
 
@@ -371,33 +362,8 @@ export function CameraView({
         </div>
       )}
 
-      {/* Bottom Controls: Filter Strip + Shutter Row */}
+      {/* Bottom Controls: Shutter Row */}
       <div className="absolute bottom-0 inset-x-0 pb-4 flex flex-col items-center gap-3 z-20 bg-gradient-to-t from-black/70 via-black/30 to-transparent pt-8">
-        {/* Filter Strip */}
-        <div className="w-full overflow-x-auto no-scrollbar px-4 flex items-center gap-2">
-          {CAMERA_FILTERS.map((f) => {
-            const selected = f.id === filterId;
-            return (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => {
-                  triggerHaptic(6);
-                  setFilterId(f.id);
-                }}
-                className={`shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold backdrop-blur-md border transition active:scale-95 ${
-                  selected
-                    ? 'bg-[#FFFC00] text-black border-[#FFFC00] shadow'
-                    : 'bg-black/45 text-white/90 border-white/15'
-                }`}
-              >
-                <span>{f.emoji}</span>
-                <span>{f.name}</span>
-              </button>
-            );
-          })}
-        </div>
-
         <div className="flex items-center justify-center gap-9 w-full px-6">
           {/* Gallery Import */}
           <button

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bookmark, Camera, Check, RotateCcw, X } from 'lucide-react';
 import type { Message, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
-import { formatTimeShort, playUiSound } from '../lib/media';
+import { formatTimeShort, playUiSound, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
 
 interface SnapViewerProps {
@@ -10,6 +10,9 @@ interface SnapViewerProps {
   sender: Profile | null;
   isReplay: boolean;
   soundEnabled: boolean;
+  queueIndex?: number;
+  queueTotal?: number;
+  onNext: () => void;
   onClose: (finished: boolean) => void;
   onSaveToMemories?: (msg: Message) => Promise<void>;
   onScreenshotAlert: (msg: Message) => void;
@@ -21,6 +24,9 @@ export function SnapViewer({
   sender,
   isReplay,
   soundEnabled,
+  queueIndex = 0,
+  queueTotal = 1,
+  onNext,
   onClose,
   onSaveToMemories,
   onScreenshotAlert,
@@ -35,6 +41,7 @@ export function SnapViewer({
   const [savedNow, setSavedNow] = useState(false);
   const [dragY, setDragY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
+  const pressStartTsRef = useRef<number>(0);
 
   const closedRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
@@ -69,14 +76,14 @@ export function SnapViewer({
     return () => window.clearInterval(interval);
   }, [loading, paused, totalSec, url]);
 
-  // Close outside setState updater to avoid React StrictMode warnings/double-close
+  // Advance to next snap (or close if last) outside setState updater
   useEffect(() => {
     if (loading || !url || totalSec === 0 || closedRef.current) return;
     if (elapsed >= totalSec) {
       closedRef.current = true;
-      onClose(true);
+      onNext();
     }
-  }, [elapsed, loading, onClose, totalSec, url]);
+  }, [elapsed, loading, onNext, totalSec, url]);
 
   // Best-effort screenshot alert (PrintScreen, Mac screenshot shortcuts, or sudden window hide)
   useEffect(() => {
@@ -129,6 +136,7 @@ export function SnapViewer({
       onPointerDown={(e) => {
         setPaused(true);
         dragStartYRef.current = e.clientY;
+        pressStartTsRef.current = Date.now();
       }}
       onPointerMove={(e) => {
         if (dragStartYRef.current === null) return;
@@ -136,13 +144,21 @@ export function SnapViewer({
         if (delta > 0) setDragY(delta);
       }}
       onPointerUp={() => {
+        const heldMs = Date.now() - pressStartTsRef.current;
+        const finalDrag = dragY;
         setPaused(false);
-        if (dragY > 110) {
+        dragStartYRef.current = null;
+        if (finalDrag > 110) {
           onClose(true);
         } else {
           setDragY(0);
+          // Quick tap advances immediately to the next snap in the queue (just like Snapchat)
+          if (heldMs < 260 && finalDrag < 14 && !loading && !closedRef.current) {
+            triggerHaptic(6);
+            closedRef.current = true;
+            onNext();
+          }
         }
-        dragStartYRef.current = null;
       }}
       onPointerCancel={() => {
         setPaused(false);
@@ -150,14 +166,28 @@ export function SnapViewer({
         dragStartYRef.current = null;
       }}
     >
-      {/* Top Countdown Bar */}
+      {/* Top Segmented Progress Bars */}
       <div className="absolute top-0 inset-x-0 pt-[calc(var(--safe-top)+10px)] px-3.5 z-20 bg-gradient-to-b from-black/75 to-transparent pb-8">
-        {totalSec > 0 && (
-          <div className="h-1 w-full bg-white/25 rounded-full overflow-hidden mb-3">
-            <div
-              className="h-full bg-[#FFFC00] transition-[width] duration-100 ease-linear"
-              style={{ width: `${100 - progress}%` }}
-            />
+        {(queueTotal > 1 || totalSec > 0) && (
+          <div className="flex gap-1 mb-3">
+            {Array.from({ length: Math.max(1, queueTotal) }).map((_, idx) => {
+              const width =
+                idx < queueIndex
+                  ? '100%'
+                  : idx === queueIndex
+                  ? totalSec > 0
+                    ? `${Math.max(0, Math.min(100, progress))}%`
+                    : '100%'
+                  : '0%';
+              return (
+                <div key={idx} className="flex-1 h-1 bg-white/25 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#FFFC00] transition-[width] duration-100 ease-linear"
+                    style={{ width }}
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
         <div className="flex items-center justify-between">
@@ -166,6 +196,11 @@ export function SnapViewer({
             <div>
               <p className="text-sm font-extrabold text-white leading-tight flex items-center gap-1.5">
                 {sender?.display_name || 'Snap'}
+                {queueTotal > 1 && (
+                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-[#FFFC00] text-black">
+                    {queueIndex + 1}/{queueTotal}
+                  </span>
+                )}
                 {isReplay && (
                   <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/15 text-[#FFFC00]">
                     <RotateCcw className="w-2.5 h-2.5" /> Replay
@@ -181,6 +216,8 @@ export function SnapViewer({
               <button
                 type="button"
                 disabled={saving || savedNow}
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
                 onClick={async (e) => {
                   e.stopPropagation();
                   setSaving(true);
@@ -209,6 +246,8 @@ export function SnapViewer({
             )}
             <button
               type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 onClose(true);
@@ -237,7 +276,12 @@ export function SnapViewer({
             autoPlay
             playsInline
             controls={false}
-            onEnded={() => onClose(true)}
+            onEnded={() => {
+              if (!closedRef.current) {
+                closedRef.current = true;
+                onNext();
+              }
+            }}
             className="w-full h-full object-contain"
           />
         ) : (
@@ -262,7 +306,11 @@ export function SnapViewer({
 
       <div className="absolute bottom-4 inset-x-0 px-5 flex items-center justify-between gap-3">
         <span className="text-[10px] font-semibold text-white/55 tracking-wide pointer-events-none">
-          {paused ? 'Paused' : 'Hold to pause · Swipe down to close'}
+          {paused
+            ? 'Paused'
+            : queueTotal > 1
+            ? `Tap for next (${queueIndex + 1}/${queueTotal}) · Hold to pause`
+            : 'Tap to close · Hold to pause'}
         </span>
         {onSnapBack && (
           <button
