@@ -9,7 +9,7 @@ import {
   Type,
 } from 'lucide-react';
 import type { Message, Profile, StreakState } from '../types';
-import { formatClock, formatTimeShort, playUiSound } from '../lib/media';
+import { formatClock, formatTimeShort, playUiSound, triggerHaptic } from '../lib/media';
 import { restoreStreak } from '../lib/backend';
 import { Avatar } from './Avatar';
 
@@ -24,6 +24,19 @@ interface ChatViewProps {
   onOpenCamera: () => void;
   onOpenProfile: () => void;
   onStreakUpdated: () => void;
+}
+
+function formatDayLabel(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const key = (dt: Date) =>
+    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  const todayKey = key(now);
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  if (key(d) === todayKey) return 'Today';
+  if (key(d) === key(yest)) return 'Yesterday';
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
 export function ChatView({
@@ -150,25 +163,41 @@ export function ChatView({
           </div>
         )}
 
-        {snapFeed.map((msg) => {
+        {snapFeed.map((msg, idx) => {
           const isMe = msg.sender_id === me.id;
           const accent = isMe ? '#FF2C55' : '#00A8FF';
           const isVideoSnap = msg.kind === 'snap_video';
           const isOpened = Boolean(msg.opened_at);
           const canOpenSnap = Boolean(msg.media_path);
+          const dayLabel = formatDayLabel(msg.created_at);
+          const prevDayLabel = idx > 0 ? formatDayLabel(snapFeed[idx - 1].created_at) : null;
+          const showDayDivider = dayLabel !== prevDayLabel;
+          const dayDivider = showDayDivider ? (
+            <div className="flex items-center justify-center py-1.5">
+              <span className="px-2.5 py-0.5 rounded-full bg-zinc-900/90 border border-zinc-800 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                {dayLabel}
+              </span>
+            </div>
+          ) : null;
 
           if (msg.kind === 'system') {
             return (
-              <div key={msg.id} className="flex justify-center py-1">
-                <span className="px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-[11px] font-semibold text-zinc-400">
-                  {msg.text_content} · {formatClock(msg.created_at)}
-                </span>
+              <div key={msg.id}>
+                {dayDivider}
+                <div className="flex justify-center py-1">
+                  <span className="px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-[11px] font-semibold text-zinc-400">
+                    {msg.text_content} · {formatClock(msg.created_at)}
+                  </span>
+                </div>
               </div>
             );
           }
 
+          const isUnopenedIncoming = !isMe && !isOpened;
+
           return (
             <div key={msg.id}>
+              {dayDivider}
               <div className="flex items-center justify-between px-1 mb-0.5">
                 <span className="text-[10px] font-black tracking-wider uppercase" style={{ color: accent }}>
                   {isMe ? 'ME' : partner?.display_name || 'PARTNER'}
@@ -179,63 +208,83 @@ export function ChatView({
                 </span>
               </div>
 
-              <button
-                type="button"
-                disabled={!canOpenSnap}
-                onClick={() => {
-                  if (canOpenSnap) onOpenSnap(msg, isOpened && !isMe);
-                }}
-                className={`w-full flex items-center justify-between px-3.5 py-3 rounded-2xl border transition ${
-                  !isMe && !isOpened
-                    ? isVideoSnap
-                      ? 'bg-[#9B51E0]/15 border-[#9B51E0]/55 active:scale-[0.98]'
-                      : 'bg-[#FF2C55]/15 border-[#FF2C55]/55 active:scale-[0.98]'
-                    : 'bg-zinc-900/80 border-zinc-800 active:scale-[0.98]'
-                }`}
-                style={{ borderLeftWidth: 4, borderLeftColor: accent }}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span
-                    className={`w-4 h-4 shrink-0 rounded-[4px] border-2 ${
-                      isOpened
-                        ? isVideoSnap
-                          ? 'border-[#9B51E0] bg-transparent'
-                          : 'border-[#FF2C55] bg-transparent'
-                        : isVideoSnap
-                        ? 'border-[#9B51E0] bg-[#9B51E0]'
-                        : 'border-[#FF2C55] bg-[#FF2C55]'
-                    }`}
-                  />
-                  <div className="text-left min-w-0">
-                    <p className="text-sm font-bold text-white truncate">
-                      {isMe
-                        ? isOpened
-                          ? 'Opened · Tap to view'
+              <div className="flex items-stretch gap-1.5">
+                <button
+                  type="button"
+                  disabled={!canOpenSnap}
+                  onClick={() => {
+                    if (canOpenSnap) {
+                      triggerHaptic(10);
+                      onOpenSnap(msg, isOpened && !isMe);
+                    }
+                  }}
+                  className={`flex-1 min-w-0 flex items-center justify-between px-3.5 py-3 rounded-2xl border transition ${
+                    isUnopenedIncoming
+                      ? isVideoSnap
+                        ? 'bg-[#9B51E0]/15 border-[#9B51E0]/70 active:scale-[0.98]'
+                        : 'bg-[#FF2C55]/15 border-[#FF2C55]/70 active:scale-[0.98]'
+                      : 'bg-zinc-900/80 border-zinc-800 active:scale-[0.98]'
+                  }`}
+                  style={{ borderLeftWidth: 4, borderLeftColor: accent }}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className={`w-4 h-4 shrink-0 rounded-[4px] border-2 ${
+                        isOpened
+                          ? isVideoSnap
+                            ? 'border-[#9B51E0] bg-transparent'
+                            : 'border-[#FF2C55] bg-transparent'
                           : isVideoSnap
-                          ? 'Sent Video Snap'
-                          : 'Sent Snap'
-                        : !isOpened
-                        ? isVideoSnap
-                          ? 'New Video Snap · Tap to view'
-                          : 'New Snap · Tap to view'
-                        : 'Saved Snap · Tap to view'}
-                    </p>
-                    {msg.caption && (
-                      <p className="text-[11px] text-zinc-400 truncate flex items-center gap-1 mt-0.5">
-                        <Type className="w-3 h-3 shrink-0" />
-                        {msg.caption}
+                          ? 'border-[#9B51E0] bg-[#9B51E0]'
+                          : 'border-[#FF2C55] bg-[#FF2C55]'
+                      } ${isUnopenedIncoming ? 'animate-pulse' : ''}`}
+                    />
+                    <div className="text-left min-w-0">
+                      <p className="text-sm font-bold text-white truncate">
+                        {isMe
+                          ? isOpened
+                            ? 'Opened · Tap to view'
+                            : isVideoSnap
+                            ? 'Sent Video Snap'
+                            : 'Sent Snap'
+                          : !isOpened
+                          ? isVideoSnap
+                            ? 'New Video Snap · Tap to view'
+                            : 'New Snap · Tap to view'
+                          : 'Saved Snap · Tap to view'}
                       </p>
+                      {msg.caption && (
+                        <p className="text-[11px] text-zinc-400 truncate flex items-center gap-1 mt-0.5">
+                          <Type className="w-3 h-3 shrink-0" />
+                          {msg.caption}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isOpened && canOpenSnap && <RotateCcw className="w-4 h-4 text-[#FFFC00]" />}
+                    {isMe && msg.screenshot_alerted && (
+                      <span className="text-[10px] font-bold text-red-400">📸</span>
                     )}
                   </div>
-                </div>
+                </button>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {isOpened && canOpenSnap && <RotateCcw className="w-4 h-4 text-[#FFFC00]" />}
-                  {isMe && msg.screenshot_alerted && (
-                    <span className="text-[10px] font-bold text-red-400">📸</span>
-                  )}
-                </div>
-              </button>
+                {!isMe && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      onOpenCamera();
+                    }}
+                    aria-label="Snap back"
+                    title="Snap Back"
+                    className="shrink-0 w-11 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-[#FFFC00] active:scale-90 transition"
+                  >
+                    <Camera className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
             </div>
           );
         })}

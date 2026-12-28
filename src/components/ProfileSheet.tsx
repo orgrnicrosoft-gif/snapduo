@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Cloud,
   Database,
+  Download,
   Eye,
   EyeOff,
   Flame,
@@ -33,6 +34,7 @@ interface ProfileSheetProps {
   onSaveProfile: (patch: Partial<Profile>) => Promise<void>;
   onSignOut: () => void;
   onSwitchDemoPartner?: () => void;
+  onInstallApp?: () => Promise<void>;
 }
 
 export function ProfileSheet({
@@ -44,6 +46,7 @@ export function ProfileSheet({
   onSaveProfile,
   onSignOut,
   onSwitchDemoPartner,
+  onInstallApp,
 }: ProfileSheetProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [displayName, setDisplayName] = useState(me.display_name);
@@ -386,6 +389,18 @@ export function ProfileSheet({
               </p>
             </div>
           </div>
+
+          {/* Install App (PWA) */}
+          {onInstallApp && (
+            <button
+              type="button"
+              onClick={onInstallApp}
+              className="w-full py-2.5 rounded-xl bg-[#FFFC00] text-black text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.98] transition"
+            >
+              <Download className="w-4 h-4" />
+              Add DuoSnap to Home Screen
+            </button>
+          )}
 
           {/* Demo Account Switcher */}
           {!isCloudConfigured && !isSqliteMode && onSwitchDemoPartner && partner && (

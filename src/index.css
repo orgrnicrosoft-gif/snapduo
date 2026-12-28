@@ -102,6 +102,34 @@
 /* Dark theme for free OpenStreetMap tiles (leaves pins & overlays untouched) */
 .leaflet-tile-pane {
   filter: invert(100%) hue-rotate(180deg) brightness(0.92) contrast(0.95) saturate(0.85);
+  transition: filter 0.25s ease;
+}
+
+.map-light .leaflet-tile-pane {
+  filter: none;
+}
+
+@keyframes mapLivePulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.map-live-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  animation: mapLivePulse 1.8s ease-out infinite;
+  pointer-events: none;
 }
 
 .leaflet-control-attribution {

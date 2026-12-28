@@ -9,7 +9,8 @@ import {
   ZapOff,
 } from 'lucide-react';
 import type { CapturedDraft, Profile, StreakState } from '../types';
-import { playUiSound } from '../lib/media';
+import { CAMERA_FILTERS } from '../lib/constants';
+import { playUiSound, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
 
 interface CameraViewProps {
@@ -21,6 +22,10 @@ interface CameraViewProps {
   onOpenProfile: () => void;
   onOpenChat: () => void;
 }
+
+const MAX_VIDEO_SEC = 15;
+const RING_RADIUS = 41;
+const RING_CIRC = 2 * Math.PI * RING_RADIUS;
 
 export function CameraView({
   me,
@@ -39,6 +44,7 @@ export function CameraView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const holdTimeoutRef = useRef<number | null>(null);
   const isHoldingRef = useRef(false);
+  const lastTapRef = useRef<number>(0);
 
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
   const [flash, setFlash] = useState(false);
@@ -46,7 +52,11 @@ export function CameraView({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [captureMode, setCaptureMode] = useState<'photo' | 'video'>('photo');
   const [recording, setRecording] = useState(false);
+  const [recordProgress, setRecordProgress] = useState(0); // 0..1
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [filterId, setFilterId] = useState<string>('normal');
+
+  const activeFilter = CAMERA_FILTERS.find((f) => f.id === filterId) || CAMERA_FILTERS[0];
 
   const stopStream = useCallback(() => {
     if (streamRef.current) {
@@ -102,6 +112,21 @@ export function CameraView({
     return () => stopStream();
   }, [active, facing, startCamera, stopStream]);
 
+  const flipCamera = useCallback(() => {
+    triggerHaptic(10);
+    setFacing((f) => (f === 'user' ? 'environment' : 'user'));
+  }, []);
+
+  const handlePreviewTap = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 280) {
+      flipCamera();
+      lastTapRef.current = 0;
+    } else {
+      lastTapRef.current = now;
+    }
+  };
+
   const capturePhoto = useCallback(async () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
@@ -111,12 +136,17 @@ export function CameraView({
       await new Promise((r) => setTimeout(r, 110));
     }
 
+    triggerHaptic(15);
     playUiSound('shutter', me.sound_enabled);
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d')!;
 
+    // Bake active CSS filter into the captured photo
+    if (activeFilter.css && activeFilter.css !== 'none') {
+      ctx.filter = activeFilter.css;
+    }
     if (facing === 'user') {
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
@@ -136,7 +166,7 @@ export function CameraView({
       'image/jpeg',
       0.92
     );
-  }, [facing, flash, me.sound_enabled, onCapture]);
+  }, [activeFilter.css, facing, flash, me.sound_enabled, onCapture]);
 
   const stopRecording = useCallback(() => {
     if (recordTimerRef.current) {
@@ -147,6 +177,7 @@ export function CameraView({
       recorderRef.current.stop();
     }
     setRecording(false);
+    setRecordProgress(0);
   }, []);
 
   const startRecording = useCallback(() => {
@@ -154,7 +185,9 @@ export function CameraView({
     if (!stream || recording) return;
     chunksRef.current = [];
     setRecordSeconds(0);
+    setRecordProgress(0);
     setRecording(true);
+    triggerHaptic([12, 30, 12]);
 
     const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
       ? 'video/webm;codecs=vp8,opus'
@@ -184,12 +217,13 @@ export function CameraView({
     recorder.start(200);
 
     recordTimerRef.current = window.setInterval(() => {
-      const elapsed = Math.floor((Date.now() - startedAt) / 1000);
-      setRecordSeconds(elapsed);
-      if (elapsed >= 15) {
+      const elapsedSec = (Date.now() - startedAt) / 1000;
+      setRecordSeconds(Math.floor(elapsedSec));
+      setRecordProgress(Math.min(1, elapsedSec / MAX_VIDEO_SEC));
+      if (elapsedSec >= MAX_VIDEO_SEC) {
         stopRecording();
       }
-    }, 200);
+    }, 80);
   }, [onCapture, recording, stopRecording]);
 
   const handleShutterDown = () => {
@@ -231,18 +265,21 @@ export function CameraView({
   };
 
   const streakCount = streak?.current_streak || 0;
+  const strokeOffset = RING_CIRC * (1 - recordProgress);
 
   return (
     <div className="relative flex-1 bg-black overflow-hidden">
-      {/* Live Video Preview */}
+      {/* Live Video Preview (double-tap to flip camera) */}
       <video
         ref={videoRef}
         playsInline
         muted
         autoPlay
+        onClick={handlePreviewTap}
         className="w-full h-full object-cover"
         style={{
           transform: facing === 'user' ? 'scaleX(-1)' : 'none',
+          filter: activeFilter.css,
         }}
       />
 
@@ -297,7 +334,7 @@ export function CameraView({
         <div className="flex flex-col gap-2.5 bg-black/35 backdrop-blur-md p-2 rounded-full">
           <button
             type="button"
-            onClick={() => setFacing((f) => (f === 'user' ? 'environment' : 'user'))}
+            onClick={flipCamera}
             aria-label="Flip camera"
             className="text-white active:scale-90 transition"
           >
@@ -330,12 +367,37 @@ export function CameraView({
       {recording && (
         <div className="absolute top-[calc(var(--safe-top)+66px)] left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-red-600/90 text-white text-xs font-extrabold flex items-center gap-1.5 z-20 animate-pulse">
           <span className="w-2 h-2 rounded-full bg-white" />
-          0:{String(recordSeconds).padStart(2, '0')} / 0:15
+          0:{String(recordSeconds).padStart(2, '0')} / 0:{MAX_VIDEO_SEC}
         </div>
       )}
 
-      {/* Bottom Controls: Shutter Row */}
-      <div className="absolute bottom-0 inset-x-0 pb-4 flex flex-col items-center gap-3 z-20 bg-gradient-to-t from-black/65 via-black/25 to-transparent pt-8">
+      {/* Bottom Controls: Filter Strip + Shutter Row */}
+      <div className="absolute bottom-0 inset-x-0 pb-4 flex flex-col items-center gap-3 z-20 bg-gradient-to-t from-black/70 via-black/30 to-transparent pt-8">
+        {/* Filter Strip */}
+        <div className="w-full overflow-x-auto no-scrollbar px-4 flex items-center gap-2">
+          {CAMERA_FILTERS.map((f) => {
+            const selected = f.id === filterId;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => {
+                  triggerHaptic(6);
+                  setFilterId(f.id);
+                }}
+                className={`shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold backdrop-blur-md border transition active:scale-95 ${
+                  selected
+                    ? 'bg-[#FFFC00] text-black border-[#FFFC00] shadow'
+                    : 'bg-black/45 text-white/90 border-white/15'
+                }`}
+              >
+                <span>{f.emoji}</span>
+                <span>{f.name}</span>
+              </button>
+            );
+          })}
+        </div>
+
         <div className="flex items-center justify-center gap-9 w-full px-6">
           {/* Gallery Import */}
           <button
@@ -347,7 +409,7 @@ export function CameraView({
             <ImagePlus className="w-5 h-5" />
           </button>
 
-          {/* Shutter Button */}
+          {/* Shutter Button with Circular Video Progress Ring */}
           <button
             type="button"
             onMouseDown={handleShutterDown}
@@ -361,14 +423,33 @@ export function CameraView({
               handleShutterUp();
             }}
             aria-label="Capture snap"
-            className={`relative w-20 h-20 rounded-full border-[5px] flex items-center justify-center transition active:scale-95 ${
-              recording
-                ? 'border-[#FF2C55] bg-[#FF2C55]/25 scale-110'
-                : captureMode === 'video'
-                ? 'border-[#FF2C55] bg-white/15'
-                : 'border-white bg-white/15'
+            className={`relative w-22 h-22 rounded-full flex items-center justify-center transition active:scale-95 ${
+              recording ? 'scale-105' : ''
             }`}
           >
+            <svg className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none" viewBox="0 0 92 92">
+              <circle
+                cx="46"
+                cy="46"
+                r={RING_RADIUS}
+                fill="none"
+                stroke={recording ? 'rgba(255,44,85,0.3)' : captureMode === 'video' ? '#FF2C55' : '#FFFFFF'}
+                strokeWidth="5"
+              />
+              {recording && (
+                <circle
+                  cx="46"
+                  cy="46"
+                  r={RING_RADIUS}
+                  fill="none"
+                  stroke="#FF2C55"
+                  strokeWidth="5"
+                  strokeLinecap="round"
+                  strokeDasharray={RING_CIRC}
+                  strokeDashoffset={strokeOffset}
+                />
+              )}
+            </svg>
             <span
               className={`transition-all ${
                 recording
@@ -380,10 +461,10 @@ export function CameraView({
             />
           </button>
 
-          {/* Quick Lens Toggle / Mode label */}
+          {/* Flip Camera Button */}
           <button
             type="button"
-            onClick={() => setFacing((f) => (f === 'user' ? 'environment' : 'user'))}
+            onClick={flipCamera}
             className="w-11 h-11 rounded-xl bg-black/40 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
             aria-label="Switch camera"
           >
@@ -392,7 +473,7 @@ export function CameraView({
         </div>
 
         <p className="text-[10px] font-semibold text-white/75 tracking-wide">
-          {captureMode === 'video' ? 'Tap to record video' : 'Tap for photo · Hold for video'}
+          {captureMode === 'video' ? 'Tap to record video' : 'Tap photo · Hold video · Double-tap flip'}
         </p>
       </div>
 

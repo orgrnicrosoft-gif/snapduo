@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Bookmark, Check, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, Bookmark, Camera, Check, RotateCcw, X } from 'lucide-react';
 import type { Message, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
 import { formatTimeShort, playUiSound } from '../lib/media';
@@ -13,6 +13,7 @@ interface SnapViewerProps {
   onClose: (finished: boolean) => void;
   onSaveToMemories?: (msg: Message) => Promise<void>;
   onScreenshotAlert: (msg: Message) => void;
+  onSnapBack?: () => void;
 }
 
 export function SnapViewer({
@@ -23,6 +24,7 @@ export function SnapViewer({
   onClose,
   onSaveToMemories,
   onScreenshotAlert,
+  onSnapBack,
 }: SnapViewerProps) {
   const [url, setUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -31,6 +33,8 @@ export function SnapViewer({
   const [screenshotNotice, setScreenshotNotice] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNow, setSavedNow] = useState(false);
+  const [dragY, setDragY] = useState(0);
+  const dragStartYRef = useRef<number | null>(null);
 
   const closedRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
@@ -116,10 +120,35 @@ export function SnapViewer({
 
   return (
     <div
-      className="absolute inset-0 z-50 bg-black flex flex-col overflow-hidden animate-pop-in"
-      onPointerDown={() => setPaused(true)}
-      onPointerUp={() => setPaused(false)}
-      onPointerCancel={() => setPaused(false)}
+      className="absolute inset-0 z-50 bg-black flex flex-col overflow-hidden animate-pop-in touch-none"
+      style={{
+        transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
+        opacity: dragY > 0 ? Math.max(0.35, 1 - dragY / 320) : 1,
+        transition: dragY === 0 ? 'transform 0.2s ease, opacity 0.2s ease' : 'none',
+      }}
+      onPointerDown={(e) => {
+        setPaused(true);
+        dragStartYRef.current = e.clientY;
+      }}
+      onPointerMove={(e) => {
+        if (dragStartYRef.current === null) return;
+        const delta = e.clientY - dragStartYRef.current;
+        if (delta > 0) setDragY(delta);
+      }}
+      onPointerUp={() => {
+        setPaused(false);
+        if (dragY > 110) {
+          onClose(true);
+        } else {
+          setDragY(0);
+        }
+        dragStartYRef.current = null;
+      }}
+      onPointerCancel={() => {
+        setPaused(false);
+        setDragY(0);
+        dragStartYRef.current = null;
+      }}
     >
       {/* Top Countdown Bar */}
       <div className="absolute top-0 inset-x-0 pt-[calc(var(--safe-top)+10px)] px-3.5 z-20 bg-gradient-to-b from-black/75 to-transparent pb-8">
@@ -231,10 +260,25 @@ export function SnapViewer({
         </div>
       )}
 
-      <div className="absolute bottom-4 inset-x-0 text-center pointer-events-none">
-        <span className="text-[10px] font-semibold text-white/45 tracking-wide">
-          {paused ? 'Paused' : 'Hold to pause · Tap X to close'}
+      <div className="absolute bottom-4 inset-x-0 px-5 flex items-center justify-between gap-3">
+        <span className="text-[10px] font-semibold text-white/55 tracking-wide pointer-events-none">
+          {paused ? 'Paused' : 'Hold to pause · Swipe down to close'}
         </span>
+        {onSnapBack && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSnapBack();
+            }}
+            className="px-3.5 py-2 rounded-full bg-[#FFFC00] text-black text-xs font-extrabold flex items-center gap-1.5 shadow-lg active:scale-95 transition"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            Snap Back
+          </button>
+        )}
       </div>
     </div>
   );

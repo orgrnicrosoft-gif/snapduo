@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import { LocateFixed, Navigation, Radio, Users } from 'lucide-react';
+import { Camera, LocateFixed, Moon, Navigation, Radio, Sun, Users, X } from 'lucide-react';
 import type { Profile } from '../types';
 import { MOOD_OPTIONS } from '../lib/constants';
-import { distanceKm, formatTimeShort } from '../lib/media';
+import { distanceKm, formatTimeShort, triggerHaptic } from '../lib/media';
+import { Avatar } from './Avatar';
 
 interface MapViewProps {
   me: Profile;
@@ -12,6 +13,7 @@ interface MapViewProps {
   liveActive?: boolean;
   onUpdateLocation: (lat: number, lng: number) => Promise<void>;
   onUpdateMood: (emoji: string, label: string) => Promise<void>;
+  onSendSnap?: () => void;
 }
 
 function escapeHtml(text: string): string {
@@ -31,7 +33,7 @@ function formatDistance(km: number): string {
   return `${Math.round(km)} km`;
 }
 
-function makeAvatarMarkerIcon(profile: Profile, isMe: boolean, offsetX = 0): L.DivIcon {
+function makeAvatarMarkerIcon(profile: Profile, isMe: boolean, isLive: boolean, offsetX = 0): L.DivIcon {
   const safeName = escapeHtml(isMe ? 'You' : profile.display_name || 'Partner');
   const safeEmoji = escapeHtml(profile.avatar_emoji || '😊');
   const safeMood = escapeHtml(profile.mood_emoji || '✨');
@@ -42,15 +44,22 @@ function makeAvatarMarkerIcon(profile: Profile, isMe: boolean, offsetX = 0): L.D
     ? `<img src="${escapeHtml(profile.avatar_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:9999px;" />`
     : `<span style="font-size:22px;line-height:1;">${safeEmoji}</span>`;
 
+  const pulseHtml = isLive
+    ? `<span class="map-live-ring" style="border:2.5px solid ${borderColor};"></span>`
+    : '';
+
   return L.divIcon({
     className: 'duosnap-map-pin',
     html: `
-      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(calc(-50% + ${offsetX}px),-85%);">
+      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(calc(-50% + ${offsetX}px),-85%);cursor:pointer;">
         <div style="background:rgba(15,15,20,0.92);color:#fff;font-size:10px;font-weight:800;padding:2px 7px;border-radius:9999px;margin-bottom:3px;border:1px solid ${borderColor};white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);">
           ${safeMood} ${safeName}
         </div>
-        <div style="width:46px;height:46px;border-radius:9999px;background:${safeColor};border:3px solid ${borderColor};display:flex;align-items:center;justify-content:center;box-shadow:0 8px 20px rgba(0,0,0,0.5);overflow:hidden;">
-          ${inner}
+        <div style="position:relative;width:46px;height:46px;">
+          ${pulseHtml}
+          <div style="position:relative;width:46px;height:46px;border-radius:9999px;background:${safeColor};border:3px solid ${borderColor};display:flex;align-items:center;justify-content:center;box-shadow:0 8px 20px rgba(0,0,0,0.5);overflow:hidden;">
+            ${inner}
+          </div>
         </div>
       </div>
     `,
@@ -96,6 +105,7 @@ export function MapView({
   liveActive = false,
   onUpdateLocation,
   onUpdateMood,
+  onSendSnap,
 }: MapViewProps) {
   const mapElRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -111,6 +121,8 @@ export function MapView({
   const [locating, setLocating] = useState(false);
   const [showMoods, setShowMoods] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [selectedPin, setSelectedPin] = useState<'me' | 'partner' | null>(null);
+  const [lightMap, setLightMap] = useState(false);
 
   const hasMe = me.lat != null && me.lng != null;
   const hasPartner = Boolean(partner && partner.lat != null && partner.lng != null);
@@ -120,6 +132,11 @@ export function MapView({
     ? distanceKm(me.lat!, me.lng!, partner!.lat!, partner!.lng!)
     : null;
   const distLabel = dist !== null ? formatDistance(dist) : null;
+
+  const partnerFresh = Boolean(
+    partner?.location_updated_at &&
+      Date.now() - new Date(partner.location_updated_at).getTime() < 90_000
+  );
 
   const flashStatus = useCallback((msg: string, ms = 2200) => {
     setStatusMsg(msg);
@@ -168,6 +185,8 @@ export function MapView({
       maxZoom: 19,
     }).addTo(map);
 
+    map.on('click', () => setSelectedPin(null));
+
     mapRef.current = map;
     return () => {
       map.remove();
@@ -179,7 +198,7 @@ export function MapView({
     };
   }, []);
 
-  // Smoothly update both markers, dashed line, and midpoint distance pill
+  // Smoothly update both markers, pulsing live rings, dashed line, and midpoint distance pill
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -189,14 +208,18 @@ export function MapView({
     const partnerOffset = tooClose ? 30 : 0;
 
     if (hasMe) {
-      const icon = makeAvatarMarkerIcon(me, true, meOffset);
+      const icon = makeAvatarMarkerIcon(me, true, liveActive, meOffset);
       if (meMarkerRef.current) {
         meMarkerRef.current.setLatLng([me.lat!, me.lng!]).setIcon(icon);
       } else {
-        meMarkerRef.current = L.marker([me.lat!, me.lng!], {
-          icon,
-          zIndexOffset: 200,
-        }).addTo(map);
+        const m = L.marker([me.lat!, me.lng!], { icon, zIndexOffset: 200 }).addTo(map);
+        m.on('click', (ev) => {
+          L.DomEvent.stopPropagation(ev);
+          triggerHaptic(8);
+          setSelectedPin('me');
+          setShowMoods(false);
+        });
+        meMarkerRef.current = m;
       }
     } else if (meMarkerRef.current) {
       meMarkerRef.current.remove();
@@ -204,14 +227,18 @@ export function MapView({
     }
 
     if (hasPartner && partner) {
-      const icon = makeAvatarMarkerIcon(partner, false, partnerOffset);
+      const icon = makeAvatarMarkerIcon(partner, false, partnerFresh, partnerOffset);
       if (partnerMarkerRef.current) {
         partnerMarkerRef.current.setLatLng([partner.lat!, partner.lng!]).setIcon(icon);
       } else {
-        partnerMarkerRef.current = L.marker([partner.lat!, partner.lng!], {
-          icon,
-          zIndexOffset: 100,
-        }).addTo(map);
+        const m = L.marker([partner.lat!, partner.lng!], { icon, zIndexOffset: 100 }).addTo(map);
+        m.on('click', (ev) => {
+          L.DomEvent.stopPropagation(ev);
+          triggerHaptic(8);
+          setSelectedPin('partner');
+          setShowMoods(false);
+        });
+        partnerMarkerRef.current = m;
       }
     } else if (partnerMarkerRef.current) {
       partnerMarkerRef.current.remove();
@@ -272,6 +299,7 @@ export function MapView({
     fitBothOrOne,
     hasMe,
     hasPartner,
+    liveActive,
     me.lat,
     me.lng,
     me.mood_emoji,
@@ -285,6 +313,7 @@ export function MapView({
     partner?.avatar_emoji,
     partner?.avatar_color,
     partner?.avatar_url,
+    partnerFresh,
   ]);
 
   // Re-measure map container & fit pins cleanly whenever switching back to Map tab
@@ -304,6 +333,7 @@ export function MapView({
       flashStatus('Location unavailable on this browser.');
       return;
     }
+    triggerHaptic(10);
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
@@ -327,21 +357,21 @@ export function MapView({
   }, [commitLocation, flashStatus]);
 
   const focusUser = (target: Profile | null, isMe: boolean) => {
+    triggerHaptic(8);
     if (!target || target.lat == null || target.lng == null) {
       if (isMe) handleForceRefresh();
       else flashStatus(`${target?.display_name || 'Partner'} hasn't shared a location yet.`);
       return;
     }
+    setSelectedPin(isMe ? 'me' : 'partner');
+    setShowMoods(false);
     mapRef.current?.flyTo([target.lat, target.lng], 15, { duration: 0.5 });
   };
 
-  const partnerFresh = Boolean(
-    partner?.location_updated_at &&
-      Date.now() - new Date(partner.location_updated_at).getTime() < 90_000
-  );
+  const selectedProfile = selectedPin === 'me' ? me : selectedPin === 'partner' ? partner : null;
 
   return (
-    <div className="relative flex-1 bg-zinc-950 overflow-hidden">
+    <div className={`relative flex-1 bg-zinc-950 overflow-hidden ${lightMap ? 'map-light' : ''}`}>
       <div ref={mapElRef} className="w-full h-full z-0" />
 
       {/* Top Overlay Header + Both Users Quick Pills */}
@@ -369,16 +399,33 @@ export function MapView({
             </div>
           </div>
 
-          {bothOnMap && (
+          <div className="pointer-events-auto flex items-center gap-1.5">
             <button
               type="button"
-              onClick={fitBothOrOne}
-              className="pointer-events-auto bg-zinc-950/90 backdrop-blur-md border border-[#FFFC00]/40 rounded-full px-3 py-2 flex items-center gap-1.5 text-[11px] font-extrabold text-[#FFFC00] shadow-lg active:scale-95 transition"
+              onClick={() => {
+                triggerHaptic(6);
+                setLightMap((v) => !v);
+              }}
+              aria-label="Toggle map theme"
+              className="w-9 h-9 rounded-full bg-zinc-950/90 backdrop-blur-md border border-white/10 flex items-center justify-center text-white shadow-lg active:scale-90 transition"
             >
-              <Users className="w-3.5 h-3.5" />
-              Show Both
+              {lightMap ? <Moon className="w-4 h-4 text-[#FFFC00]" /> : <Sun className="w-4 h-4 text-[#FFFC00]" />}
             </button>
-          )}
+
+            {bothOnMap && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8);
+                  fitBothOrOne();
+                }}
+                className="bg-zinc-950/90 backdrop-blur-md border border-[#FFFC00]/40 rounded-full px-3 py-2 flex items-center gap-1.5 text-[11px] font-extrabold text-[#FFFC00] shadow-lg active:scale-95 transition"
+              >
+                <Users className="w-3.5 h-3.5" />
+                Both
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Status / Focus chip for each person */}
@@ -419,8 +466,55 @@ export function MapView({
         </div>
       </div>
 
-      {/* Bottom Controls Card */}
+      {/* Bottom Controls Card + Selected Pin Info Sheet */}
       <div className="absolute bottom-3 inset-x-3 z-20 space-y-2">
+        {selectedProfile && !showMoods && (
+          <div className="bg-zinc-950/95 backdrop-blur-xl border border-white/15 rounded-3xl p-3 flex items-center justify-between gap-2.5 animate-slide-up shadow-2xl">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Avatar
+                profile={selectedProfile}
+                size="md"
+                online={selectedPin === 'me' ? liveActive : partnerFresh}
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-black text-white truncate">
+                  {selectedPin === 'me' ? 'You' : selectedProfile.display_name}
+                </p>
+                <p className="text-[11px] text-zinc-300 truncate">
+                  {selectedProfile.mood_emoji} {selectedProfile.mood_label}
+                  {selectedProfile.location_updated_at
+                    ? ` · ${formatTimeShort(selectedProfile.location_updated_at)}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {selectedPin === 'partner' && onSendSnap && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10);
+                    setSelectedPin(null);
+                    onSendSnap();
+                  }}
+                  className="px-3 py-2 rounded-full bg-[#FFFC00] text-black text-xs font-extrabold flex items-center gap-1 active:scale-95 transition"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  Snap
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedPin(null)}
+                className="w-8 h-8 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-400"
+                aria-label="Close pin info"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {showMoods && (
           <div className="bg-zinc-950/95 backdrop-blur-xl border border-white/10 rounded-3xl p-3 grid grid-cols-4 gap-2 animate-slide-up shadow-2xl">
             {MOOD_OPTIONS.map((m) => (
@@ -428,6 +522,7 @@ export function MapView({
                 key={m.label}
                 type="button"
                 onClick={async () => {
+                  triggerHaptic(8);
                   await onUpdateMood(m.emoji, m.label);
                   setShowMoods(false);
                 }}
@@ -447,7 +542,10 @@ export function MapView({
         <div className="bg-zinc-950/92 backdrop-blur-xl border border-white/10 rounded-3xl p-3 flex items-center justify-between gap-2 shadow-2xl">
           <button
             type="button"
-            onClick={() => setShowMoods((v) => !v)}
+            onClick={() => {
+              setSelectedPin(null);
+              setShowMoods((v) => !v);
+            }}
             className="flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-zinc-900 border border-zinc-800 text-left active:scale-[0.98] transition"
           >
             <span className="text-2xl shrink-0">{me.mood_emoji}</span>

@@ -51,6 +51,11 @@ import { MemoriesView } from './components/MemoriesView';
 import { MapView } from './components/MapView';
 import { ProfileSheet } from './components/ProfileSheet';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 function inferMediaExt(blob: Blob, isVideo: boolean): string {
   const mime = (blob.type || '').toLowerCase();
   if (isVideo) {
@@ -81,6 +86,8 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [liveLocActive, setLiveLocActive] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
   const lastSeenMsgIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -98,6 +105,24 @@ export default function App() {
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 5_000);
     return () => window.clearInterval(id);
+  }, []);
+
+  // Track offline/online state & PWA install prompt
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    const onInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('beforeinstallprompt', onInstall);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('beforeinstallprompt', onInstall);
+    };
   }, []);
 
   const showToast = useCallback((text: string) => {
@@ -562,6 +587,7 @@ export default function App() {
               await updateMyProfile(me.id, { mood_emoji: emoji, mood_label: label });
               await refreshAll(me.id);
             }}
+            onSendSnap={() => setActiveTab('camera')}
           />
         </div>
 
@@ -656,6 +682,10 @@ export default function App() {
             onClose={handleCloseSnap}
             onSaveToMemories={handleSaveReceivedSnap}
             onScreenshotAlert={handleScreenshotAlert}
+            onSnapBack={() => {
+              handleCloseSnap(true);
+              setActiveTab('camera');
+            }}
           />
         )}
 
@@ -674,7 +704,23 @@ export default function App() {
             }}
             onSignOut={handleSignOut}
             onSwitchDemoPartner={!isCloudConfigured && !isSqliteMode ? handleSwitchDemoPartner : undefined}
+            onInstallApp={
+              installPrompt
+                ? async () => {
+                    await installPrompt.prompt();
+                    await installPrompt.userChoice.catch(() => {});
+                    setInstallPrompt(null);
+                  }
+                : undefined
+            }
           />
+        )}
+
+        {/* Offline Banner */}
+        {!isOnline && (
+          <div className="pointer-events-none absolute top-[calc(var(--safe-top)+8px)] left-1/2 -translate-x-1/2 z-[65] px-3.5 py-1.5 rounded-full bg-red-600 text-white text-[11px] font-extrabold shadow-xl">
+            No internet — reconnecting…
+          </div>
         )}
 
         {/* Floating Toast */}

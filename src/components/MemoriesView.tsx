@@ -4,6 +4,7 @@ import {
   Download,
   Heart,
   Play,
+  Search,
   Send,
   Sparkles,
   Trash2,
@@ -54,6 +55,7 @@ export function MemoriesView({
   onOpenCamera,
 }: MemoriesViewProps) {
   const [filter, setFilter] = useState<'all' | 'photos' | 'videos' | 'favorites'>('all');
+  const [query, setQuery] = useState('');
   const [activeItem, setActiveItem] = useState<MemoryItem | null>(null);
   const [activeUrl, setActiveUrl] = useState<string | null>(null);
 
@@ -73,10 +75,12 @@ export function MemoriesView({
     };
   }, [activeItem?.id, activeItem?.media_path]);
 
+  const trimmedQuery = query.trim().toLowerCase();
   const filtered = memories.filter((m) => {
-    if (filter === 'photos') return m.media_type === 'photo';
-    if (filter === 'videos') return m.media_type === 'video';
-    if (filter === 'favorites') return m.favorite;
+    if (filter === 'photos' && m.media_type !== 'photo') return false;
+    if (filter === 'videos' && m.media_type !== 'video') return false;
+    if (filter === 'favorites' && !m.favorite) return false;
+    if (trimmedQuery && !(m.caption || '').toLowerCase().includes(trimmedQuery)) return false;
     return true;
   });
 
@@ -106,6 +110,27 @@ export function MemoriesView({
           >
             <Camera className="w-4 h-4" />
           </button>
+        </div>
+
+        <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-2xl px-3 py-2 mb-2.5">
+          <Search className="w-4 h-4 text-zinc-500 shrink-0" />
+          <input
+            type="text"
+            placeholder="Search captions..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="w-full bg-transparent text-xs text-white placeholder:text-zinc-500 outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="text-zinc-500 hover:text-white"
+              aria-label="Clear search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         <div className="flex gap-2 overflow-x-auto no-scrollbar">

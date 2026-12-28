@@ -1,5 +1,6 @@
 import { Camera, Grid3x3, MapPin, PlaySquare, Send } from 'lucide-react';
 import type { TabKey } from '../types';
+import { triggerHaptic } from '../lib/media';
 
 interface BottomNavProps {
   activeTab: TabKey;
@@ -33,7 +34,10 @@ export function BottomNav({ activeTab, onChange, unreadCount, hasUnseenStory }: 
             <button
               key={item.key}
               type="button"
-              onClick={() => onChange('camera')}
+              onClick={() => {
+                triggerHaptic(8);
+                onChange('camera');
+              }}
               aria-label="Camera"
               className="relative -mt-4 flex flex-col items-center justify-center active:scale-90 transition"
             >
@@ -54,7 +58,10 @@ export function BottomNav({ activeTab, onChange, unreadCount, hasUnseenStory }: 
           <button
             key={item.key}
             type="button"
-            onClick={() => onChange(item.key)}
+            onClick={() => {
+              triggerHaptic(6);
+              onChange(item.key);
+            }}
             className="relative flex-1 flex flex-col items-center gap-0.5 py-1 active:scale-95 transition"
           >
             <div className="relative">
