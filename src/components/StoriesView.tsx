@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Eye,
@@ -60,13 +60,24 @@ export function StoriesView({
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const holdStartRef = useRef<number>(0);
 
   const myStories = stories.filter((s) => s.author_id === me.id);
   const partnerStories = stories.filter((s) => partner && s.author_id === partner.id);
   const hasUnseenPartner = partnerStories.some((s) => !s.viewed_by_partner_at);
 
-  const activeStory = viewerQueue?.[viewerIndex] || null;
+  const queuedStory = viewerQueue?.[viewerIndex] || null;
+  // Always read the live story from props so heart reactions & viewed status update immediately
+  const activeStory = queuedStory ? stories.find((s) => s.id === queuedStory.id) || queuedStory : null;
   const activeAuthor = activeStory ? (activeStory.author_id === me.id ? me : partner) : null;
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (paused) vid.pause();
+    else vid.play().catch(() => {});
+  }, [paused, viewerUrl]);
 
   useEffect(() => {
     if (!activeStory) {
@@ -309,22 +320,42 @@ export function StoriesView({
 
           {/* Media + tap zones */}
           <div
-            className="relative flex-1 flex items-center justify-center"
-            onPointerDown={() => setPaused(true)}
+            className="relative flex-1 flex items-center justify-center touch-none"
+            onPointerDown={() => {
+              holdStartRef.current = Date.now();
+              setPaused(true);
+            }}
             onPointerUp={() => setPaused(false)}
+            onPointerCancel={() => setPaused(false)}
+            onPointerLeave={() => setPaused(false)}
           >
             {!viewerUrl ? (
               <div className="w-8 h-8 border-3 border-[#FFFC00] border-t-transparent rounded-full animate-spin" />
             ) : activeStory.media_type === 'video' ? (
-              <video src={viewerUrl} autoPlay playsInline className="w-full h-full object-contain" />
+              <video
+                ref={videoRef}
+                src={viewerUrl}
+                autoPlay
+                playsInline
+                onEnded={() => {
+                  if (viewerQueue && viewerIndex < viewerQueue.length - 1) {
+                    setProgress(0);
+                    setViewerIndex((i) => i + 1);
+                  } else {
+                    setViewerQueue(null);
+                  }
+                }}
+                className="w-full h-full object-contain"
+              />
             ) : (
-              <img src={viewerUrl} alt="story" className="w-full h-full object-contain" />
+              <img src={viewerUrl} alt="story" className="w-full h-full object-contain select-none" />
             )}
 
-            {/* Left / Right tap navigation */}
+            {/* Left / Right tap navigation (ignores long holds) */}
             <button
               type="button"
               onClick={() => {
+                if (Date.now() - holdStartRef.current >= 260) return;
                 if (viewerIndex > 0) setViewerIndex((i) => i - 1);
               }}
               className="absolute inset-y-20 left-0 w-1/3"
@@ -333,6 +364,7 @@ export function StoriesView({
             <button
               type="button"
               onClick={() => {
+                if (Date.now() - holdStartRef.current >= 260) return;
                 if (viewerIndex < viewerQueue.length - 1) setViewerIndex((i) => i + 1);
                 else setViewerQueue(null);
               }}

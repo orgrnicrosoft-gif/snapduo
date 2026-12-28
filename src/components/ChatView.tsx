@@ -18,6 +18,7 @@ interface ChatViewProps {
   me: Profile;
   partner: Profile | null;
   partnerOnline: boolean;
+  active: boolean;
   messages: Message[];
   streak: StreakState | null;
   onSendGallerySnap: (file: File) => void;
@@ -45,6 +46,7 @@ export function ChatView({
   me,
   partner,
   partnerOnline,
+  active,
   messages,
   streak,
   onSendGallerySnap,
@@ -67,8 +69,14 @@ export function ChatView({
   );
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [snapFeed.length]);
+    if (!active) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const id = window.requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [active, snapFeed.length]);
 
   const handleRestoreStreak = async () => {
     setRestoring(true);

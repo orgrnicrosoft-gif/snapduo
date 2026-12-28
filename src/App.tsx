@@ -626,6 +626,7 @@ export default function App() {
             me={me}
             partner={partner}
             partnerOnline={partnerOnline}
+            active={activeTab === 'chat'}
             messages={messages}
             streak={streak}
             onSendGallerySnap={handleGallerySnapFromChat}
