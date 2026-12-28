@@ -2,14 +2,15 @@
   "name": "DuoSnap — Just Us Two",
   "short_name": "DuoSnap",
   "description": "A private Snapchat made exclusively for two people.",
-  "start_url": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#000000",
   "theme_color": "#FFFC00",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
