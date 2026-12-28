@@ -50,6 +50,9 @@ import { StoriesView } from './components/StoriesView';
 import { MemoriesView } from './components/MemoriesView';
 import { MapView } from './components/MapView';
 import { ProfileSheet } from './components/ProfileSheet';
+import { PermissionsGate } from './components/PermissionsGate';
+
+const PERMS_DONE_KEY = 'duosnap_perms_done_v1';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -89,6 +92,13 @@ export default function App() {
   const [liveLocActive, setLiveLocActive] = useState(false);
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [permsDone, setPermsDone] = useState(() => {
+    try {
+      return sessionStorage.getItem(PERMS_DONE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const lastSeenMsgIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -287,9 +297,9 @@ export default function App() {
     };
   }, [myId, refreshAll]);
 
-  // Global auto-location tracking whenever logged in (keeps both users' latest locations updated)
+  // Global auto-location tracking whenever logged in (waits until PermissionsGate finishes)
   useEffect(() => {
-    if (!myId || typeof navigator === 'undefined' || !navigator.geolocation) {
+    if (!myId || !permsDone || typeof navigator === 'undefined' || !navigator.geolocation) {
       setLiveLocActive(false);
       return;
     }
@@ -357,7 +367,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onResume);
       setLiveLocActive(false);
     };
-  }, [myId, refreshAll]);
+  }, [myId, permsDone, refreshAll]);
 
   const unreadCount = useMemo(() => {
     if (!myId) return 0;
@@ -381,6 +391,15 @@ export default function App() {
   // ============================================================
   // HANDLERS
   // ============================================================
+  const finishPermissions = useCallback(() => {
+    try {
+      sessionStorage.setItem(PERMS_DONE_KEY, '1');
+    } catch {
+      // ignore
+    }
+    setPermsDone(true);
+  }, []);
+
   const handleAuthenticated = async (profile: Profile) => {
     setAuthNotice(null);
     setMyId(profile.id);
@@ -389,6 +408,12 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    try {
+      sessionStorage.removeItem(PERMS_DONE_KEY);
+    } catch {
+      // ignore
+    }
+    setPermsDone(false);
     await signOutUser(myId);
     setAuthNotice(null);
     setShowProfile(false);
@@ -596,6 +621,23 @@ export default function App() {
     return (
       <PhoneShell>
         <AuthScreen onAuthenticated={handleAuthenticated} notice={authNotice} />
+      </PhoneShell>
+    );
+  }
+
+  if (!permsDone) {
+    return (
+      <PhoneShell>
+        <PermissionsGate
+          displayName={me.display_name}
+          onLocationGranted={(lat, lng) => {
+            lastLocWriteRef.current = { lat, lng, ts: Date.now() };
+            updateMyProfile(me.id, { lat, lng, location_updated_at: new Date().toISOString() })
+              .then(() => refreshAll(me.id))
+              .catch(() => {});
+          }}
+          onDone={finishPermissions}
+        />
       </PhoneShell>
     );
   }

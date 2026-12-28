@@ -1,0 +1,150 @@
+================================================================================
+                        DUOSNAP — USER GUIDE FOR MIMI
+================================================================================
+
+Welcome to DuoSnap — our own private Snapchat, made just for the two of us
+(Buggu & Mimi). No strangers, no ads, no public feed.
+
+
+1. OPENING & LOGGING IN
+--------------------------------------------------------------------------------
+- Open the DuoSnap link in your phone browser (Chrome on Android / Safari on
+  iPhone).
+- Enter your username: mimi
+- Enter your password and tap "Log In".
+- Tip: Allow Camera, Microphone, and Location permissions when your phone asks
+  so snaps, videos, and Snap Map work smoothly.
+- Only 1 active session is allowed per account at a time. If you open DuoSnap
+  on a second tab or device, the older one will automatically sign out.
+
+Add to Home Screen (feels like a real app!):
+  - Android (Chrome): Tap the 3 dots (⋮) -> "Add to Home Screen" (or open
+    Profile -> tap "Add DuoSnap to Home Screen").
+  - iPhone (Safari): Tap Share -> "Add to Home Screen".
+
+
+2. THE 5 TABS (BOTTOM BAR)
+--------------------------------------------------------------------------------
+  Map       -> See where both of us are & set your mood
+  Snaps     -> View received snaps & sent snaps + streak count
+  Camera    -> Take photos & videos (center button — opens here by default)
+  Stories   -> Post & watch 24-hour stories
+  Memories  -> Your private saved gallery (only you can see yours)
+
+
+3. TAKING & SENDING SNAPS (CAMERA TAB)
+--------------------------------------------------------------------------------
+- Photo:     Tap the big white circle button once.
+- Video:     Hold the button (up to 15 seconds) — or tap the Video icon on the
+             right to switch to video mode and tap to start/stop.
+- Flip cam:  Double-tap the camera preview (or tap the flip icon).
+- Flash:     Tap the lightning icon for selfie screen flash.
+- Zoom:      Pinch with 2 fingers on the screen, use the 1x / 2x / 3x pills, or
+             drag the zoom slider above the shutter button.
+- Fit/Fill:  Tap the expand/shrink icon on the right to switch between the full
+             wide camera view and full-screen view.
+- Gallery:   Tap the picture icon (bottom-left) to pick a photo or video from
+             your phone.
+
+
+4. EDITING BEFORE SENDING
+--------------------------------------------------------------------------------
+After taking a photo/video (or picking from Gallery), you can:
+- Text:      Tap "Text" to add a caption bar (use the left slider to move it up
+             or down). Long captions wrap automatically.
+- Draw:      Tap the pencil icon (photos only) to doodle in color + undo.
+- Stickers:  Tap the smiley icon (photos only) to add emojis. Drag to move;
+             double-tap a sticker to remove it.
+- Timer:     Tap the clock icon to pick 1s, 2s, 3s, 5s, 7s, 10s, or ∞ (no limit).
+
+Bottom buttons:
+- Save:      Saves a copy to your private Memories.
+- Story:     Posts to your 24-hour Story (also saves to Memories).
+- Send to Buggu: Sends the snap (also saves a copy to your Memories & counts
+                 toward our daily streak!).
+
+
+5. VIEWING SNAPS (SNAPS TAB)
+--------------------------------------------------------------------------------
+- This app is Snaps-only (no text chat — add text right on your snap!).
+- Snaps are grouped by Today, Yesterday, and date, and open scrolled to the
+  latest snaps at the bottom.
+- Red square    = New photo snap
+- Purple square = New video snap
+- Outlined sq.  = Already opened (tap anytime to replay)
+
+Viewing multiple snaps:
+- If you have 2 or more new snaps, tap the red "Play All (N)" button at the top
+  (or tap any new snap to start from there).
+- Tap anywhere on the snap -> jumps right to the next snap.
+- Hold down                -> pauses the countdown timer.
+- Swipe down or tap X      -> closes the viewer.
+- Bookmark icon (top)      -> saves that snap to your Memories.
+- Snap Back button         -> jumps straight to Camera to reply.
+
+Streak:
+- The flame number (🔥) shows how many days in a row we've both sent a snap.
+- An hourglass appears when less than 4 hours remain — send a snap to keep it
+  alive!
+- If a streak breaks, you get 1 free Restore per month right inside the banner.
+
+
+6. STORIES (STORIES TAB)
+--------------------------------------------------------------------------------
+- Stories last 24 hours and are only visible to the two of us.
+- Tap "+ Add Story" (or your empty "My Story" card) -> Camera opens with a
+  purple "Posting to My Story" badge -> after capturing, the big purple button
+  posts straight to your Story!
+- When watching stories:
+  - Tap left / right side to go back or skip forward.
+  - Hold to pause (works for both photos and videos).
+  - Tap the heart icon (❤️) to react to Buggu's story.
+- On your own stories, you can see if Buggu viewed them and delete anytime.
+
+
+7. SNAP MAP (MAP TAB)
+--------------------------------------------------------------------------------
+- Your location updates automatically whenever DuoSnap is open and location
+  permission is allowed.
+- Both of our pins show on the map with the distance between us in the middle
+  (and at the top).
+- Tap either pin for a quick card showing mood, last updated time, and a fast
+  "Snap" button.
+- Tap "Both" to zoom out and see both pins together.
+- Tap the Sun / Moon icon to switch between dark and light map themes.
+- Tap "Mood" at the bottom to share what you're up to (Studying, Coffee time,
+  Chilling, etc.).
+- Tap "Update" anytime to force a fresh GPS reading.
+
+
+8. MEMORIES (MEMORIES TAB)
+--------------------------------------------------------------------------------
+- Every snap you send, post to Story, or save stays here privately.
+- Buggu cannot see your Memories unless you send or post them.
+- Filter by All, Photos, Videos, or Favorites — or search by caption text.
+- Open any Memory to Favorite (❤️), Download to your phone, Delete, repost to
+  Story, or resend as a new Snap.
+
+
+9. PROFILE & SETTINGS
+--------------------------------------------------------------------------------
+Tap your avatar (top-left of Camera) or partner avatar (top-left of Snaps):
+- Upload a profile picture (PFP) or pick an emoji + color.
+- Update your display name and bio.
+- Change your password anytime under "Change Password".
+- Turn sound effects ON or OFF.
+- Check streak stats (current streak, best streak, total snaps, saved count).
+- Tap "Sign Out" when you want to log out.
+
+
+10. QUICK TIPS
+--------------------------------------------------------------------------------
+- If you go offline, a red "No internet — reconnecting…" pill appears until
+  your connection returns.
+- Screenshot shortcuts inside Snap Viewer trigger a chat notice alert (web
+  browsers cannot block phone OS screenshots, so it's best-effort only).
+- Best experience is always on your phone over Wi-Fi or mobile data with
+  DuoSnap added to your Home Screen.
+
+Enjoy! 💛
+================================================================================
