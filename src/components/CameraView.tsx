@@ -3,8 +3,6 @@ import {
   Camera,
   Flame,
   ImagePlus,
-  Maximize2,
-  Minimize2,
   RefreshCw,
   Video,
   Zap,
@@ -31,8 +29,9 @@ const RING_CIRC = 2 * Math.PI * RING_RADIUS;
 const DEFAULT_MIN_ZOOM = 1;
 const DEFAULT_MAX_ZOOM = 4;
 
-interface ZoomCapabilities {
+interface CameraCapabilities {
   zoom?: { min: number; max: number; step?: number };
+  torch?: boolean;
 }
 
 export function CameraView({
@@ -60,12 +59,14 @@ export function CameraView({
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
   const [flash, setFlash] = useState(false);
   const [flashBurst, setFlashBurst] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [flashNote, setFlashNote] = useState<string | null>(null);
+  const flashNoteTimerRef = useRef<number | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [captureMode, setCaptureMode] = useState<'photo' | 'video'>('photo');
   const [recording, setRecording] = useState(false);
   const [recordProgress, setRecordProgress] = useState(0); // 0..1
   const [recordSeconds, setRecordSeconds] = useState(0);
-  const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
 
   // Zoom state (hardware zoom when supported, digital zoom fallback everywhere else)
   const [zoom, setZoom] = useState(1);
@@ -73,16 +74,45 @@ export function CameraView({
   const [maxZoom, setMaxZoom] = useState(DEFAULT_MAX_ZOOM);
   const [hwZoom, setHwZoom] = useState(false);
 
+  const showFlashNote = useCallback((msg: string) => {
+    setFlashNote(msg);
+    if (flashNoteTimerRef.current) window.clearTimeout(flashNoteTimerRef.current);
+    flashNoteTimerRef.current = window.setTimeout(() => {
+      setFlashNote(null);
+      flashNoteTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const applyTorch = useCallback(async (enabled: boolean): Promise<boolean> => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || typeof track.applyConstraints !== 'function') return false;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: enabled } as MediaTrackConstraintSet],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const stopStream = useCallback(() => {
     if (streamRef.current) {
+      const vTrack = streamRef.current.getVideoTracks()[0];
+      if (vTrack && typeof vTrack.applyConstraints === 'function') {
+        vTrack
+          .applyConstraints({ advanced: [{ torch: false } as MediaTrackConstraintSet] })
+          .catch(() => {});
+      }
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
   }, []);
 
-  const detectZoomSupport = useCallback((stream: MediaStream) => {
+  const detectCapabilities = useCallback((stream: MediaStream) => {
     const track = stream.getVideoTracks()[0];
     if (!track || typeof track.getCapabilities !== 'function') {
+      setTorchSupported(false);
       setHwZoom(false);
       setMinZoom(DEFAULT_MIN_ZOOM);
       setMaxZoom(DEFAULT_MAX_ZOOM);
@@ -90,7 +120,8 @@ export function CameraView({
       return;
     }
     try {
-      const caps = track.getCapabilities() as ZoomCapabilities;
+      const caps = track.getCapabilities() as CameraCapabilities;
+      setTorchSupported(Boolean(caps.torch));
       if (caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min) {
         const min = Math.max(0.5, Number(caps.zoom.min.toFixed(1)));
         const max = Math.min(8, Number(caps.zoom.max.toFixed(1)));
@@ -102,13 +133,40 @@ export function CameraView({
         return;
       }
     } catch {
-      // Fall back to digital zoom
+      setTorchSupported(false);
     }
     setHwZoom(false);
     setMinZoom(DEFAULT_MIN_ZOOM);
     setMaxZoom(DEFAULT_MAX_ZOOM);
     setZoom(1);
   }, []);
+
+  const toggleFlash = useCallback(async () => {
+    triggerHaptic(6);
+    const next = !flash;
+    if (facing === 'environment') {
+      if (!next) {
+        await applyTorch(false);
+        setFlash(false);
+        return;
+      }
+      const ok = await applyTorch(true);
+      if (ok) {
+        setFlash(true);
+      } else {
+        setFlash(false);
+        showFlashNote(
+          torchSupported
+            ? 'Could not turn on flashlight'
+            : 'Flashlight not supported on this browser/camera'
+        );
+      }
+      return;
+    }
+    // Front camera uses bright screen flash burst when taking a photo
+    setFlash(next);
+    showFlashNote(next ? 'Selfie screen flash ON' : 'Flash OFF');
+  }, [applyTorch, facing, flash, showFlashNote, torchSupported]);
 
   const applyZoom = useCallback(
     (rawZoom: number) => {
@@ -142,7 +200,7 @@ export function CameraView({
           audio: true,
         });
         streamRef.current = stream;
-        detectZoomSupport(stream);
+        detectCapabilities(stream);
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
@@ -155,7 +213,7 @@ export function CameraView({
             audio: false,
           });
           streamRef.current = vStream;
-          detectZoomSupport(vStream);
+          detectCapabilities(vStream);
           if (videoRef.current) {
             videoRef.current.srcObject = vStream;
             await videoRef.current.play().catch(() => {});
@@ -165,7 +223,7 @@ export function CameraView({
         }
       }
     },
-    [detectZoomSupport, stopStream]
+    [detectCapabilities, stopStream]
   );
 
   useEffect(() => {
@@ -173,12 +231,20 @@ export function CameraView({
       startCamera(facing);
     } else {
       stopStream();
+      setFlash(false);
     }
-    return () => stopStream();
+    return () => {
+      stopStream();
+      if (flashNoteTimerRef.current) {
+        window.clearTimeout(flashNoteTimerRef.current);
+        flashNoteTimerRef.current = null;
+      }
+    };
   }, [active, facing, startCamera, stopStream]);
 
   const flipCamera = useCallback(() => {
     triggerHaptic(10);
+    setFlash(false);
     setFacing((f) => (f === 'user' ? 'environment' : 'user'));
   }, []);
 
@@ -222,7 +288,7 @@ export function CameraView({
 
     if (flash && facing === 'user') {
       setFlashBurst(true);
-      await new Promise((r) => setTimeout(r, 110));
+      await new Promise((r) => setTimeout(r, 180));
     }
 
     triggerHaptic(15);
@@ -384,7 +450,7 @@ export function CameraView({
         muted
         autoPlay
         onClick={handlePreviewTap}
-        className={`w-full h-full ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
+        className="w-full h-full object-contain"
         style={{
           transform: `${facing === 'user' ? 'scaleX(-1) ' : ''}scale(${digitalScale})`,
           transformOrigin: 'center center',
@@ -438,6 +504,13 @@ export function CameraView({
           )}
         </button>
       </div>
+
+      {/* Flash Feedback Pill */}
+      {flashNote && (
+        <div className="absolute top-[calc(var(--safe-top)+66px)] left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-full bg-black/75 border border-white/15 backdrop-blur-md text-white text-[11px] font-bold shadow-lg z-20 pointer-events-none animate-pop-in whitespace-nowrap">
+          {flashNote}
+        </div>
+      )}
 
       {/* Story Mode Indicator */}
       {storyMode && !recording && (
@@ -493,34 +566,31 @@ export function CameraView({
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2 w-full px-3">
+        <div className="flex items-center justify-around w-full px-4">
           {/* Gallery Import */}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="w-10 h-10 shrink-0 rounded-xl bg-black/45 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
+            className="w-11 h-11 shrink-0 rounded-xl bg-black/45 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
             aria-label="Gallery"
             title="Gallery"
           >
-            <ImagePlus className="w-4.5 h-4.5" />
+            <ImagePlus className="w-5 h-5" />
           </button>
 
-          {/* Flash Toggle */}
+          {/* Flash / Torch Toggle */}
           <button
             type="button"
-            onClick={() => {
-              triggerHaptic(6);
-              setFlash((v) => !v);
-            }}
-            className={`w-10 h-10 shrink-0 rounded-xl border backdrop-blur-md flex items-center justify-center active:scale-90 transition ${
+            onClick={toggleFlash}
+            className={`w-11 h-11 shrink-0 rounded-xl border backdrop-blur-md flex items-center justify-center active:scale-90 transition ${
               flash
                 ? 'bg-[#FFFC00]/20 border-[#FFFC00] text-[#FFFC00]'
                 : 'bg-black/45 border-white/25 text-white'
             }`}
             aria-label="Toggle flash"
-            title="Flash"
+            title={facing === 'environment' ? 'Flashlight' : 'Selfie screen flash'}
           >
-            {flash ? <Zap className="w-4.5 h-4.5 fill-[#FFFC00]" /> : <ZapOff className="w-4.5 h-4.5" />}
+            {flash ? <Zap className="w-5 h-5 fill-[#FFFC00]" /> : <ZapOff className="w-5 h-5" />}
           </button>
 
           {/* Shutter Button with Circular Video Progress Ring */}
@@ -584,7 +654,7 @@ export function CameraView({
               triggerHaptic(6);
               setCaptureMode((m) => (m === 'photo' ? 'video' : 'photo'));
             }}
-            className={`w-10 h-10 shrink-0 rounded-xl border backdrop-blur-md flex items-center justify-center active:scale-90 transition ${
+            className={`w-11 h-11 shrink-0 rounded-xl border backdrop-blur-md flex items-center justify-center active:scale-90 transition ${
               captureMode === 'video'
                 ? 'bg-[#FF2C55]/25 border-[#FF2C55] text-[#FF2C55]'
                 : 'bg-black/45 border-white/25 text-white'
@@ -592,36 +662,18 @@ export function CameraView({
             aria-label="Toggle video mode"
             title="Video mode"
           >
-            <Video className="w-4.5 h-4.5" />
-          </button>
-
-          {/* Fit / Fill Preview Toggle */}
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic(6);
-              setFitMode((m) => (m === 'contain' ? 'cover' : 'contain'));
-            }}
-            className={`w-10 h-10 shrink-0 rounded-xl border backdrop-blur-md flex items-center justify-center active:scale-90 transition ${
-              fitMode === 'cover'
-                ? 'bg-[#FFFC00]/20 border-[#FFFC00] text-[#FFFC00]'
-                : 'bg-black/45 border-white/25 text-white'
-            }`}
-            aria-label={fitMode === 'cover' ? 'Fit full camera frame' : 'Fill screen'}
-            title={fitMode === 'cover' ? 'Fit wide frame' : 'Fill screen'}
-          >
-            {fitMode === 'cover' ? <Minimize2 className="w-4.5 h-4.5" /> : <Maximize2 className="w-4.5 h-4.5" />}
+            <Video className="w-5 h-5" />
           </button>
 
           {/* Flip Camera Button */}
           <button
             type="button"
             onClick={flipCamera}
-            className="w-10 h-10 shrink-0 rounded-xl bg-black/45 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
+            className="w-11 h-11 shrink-0 rounded-xl bg-black/45 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
             aria-label="Switch camera"
             title="Flip camera"
           >
-            <RefreshCw className="w-4.5 h-4.5" />
+            <RefreshCw className="w-5 h-5" />
           </button>
         </div>
 
