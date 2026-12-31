@@ -423,7 +423,7 @@ export function CameraView({
           <span className="text-xs font-bold text-white max-w-[78px] truncate">{me.display_name}</span>
         </button>
 
-        {/* Center partner streak pill */}
+        {/* Partner streak pill */}
         <button
           type="button"
           onClick={onOpenChat}
@@ -437,50 +437,6 @@ export function CameraView({
             </span>
           )}
         </button>
-
-        {/* Right vertical camera controls */}
-        <div className="flex flex-col gap-2.5 bg-black/35 backdrop-blur-md p-2 rounded-full">
-          <button
-            type="button"
-            onClick={flipCamera}
-            aria-label="Flip camera"
-            className="text-white active:scale-90 transition"
-          >
-            <RefreshCw className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setFlash((v) => !v)}
-            aria-label="Toggle flash"
-            className={flash ? 'text-[#FFFC00] active:scale-90 transition' : 'text-white active:scale-90 transition'}
-          >
-            {flash ? <Zap className="w-5 h-5 fill-[#FFFC00]" /> : <ZapOff className="w-5 h-5" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setCaptureMode((m) => (m === 'photo' ? 'video' : 'photo'))}
-            aria-label="Toggle video mode"
-            className={
-              captureMode === 'video'
-                ? 'text-[#FF2C55] active:scale-90 transition'
-                : 'text-white active:scale-90 transition'
-            }
-          >
-            <Video className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic(6);
-              setFitMode((m) => (m === 'contain' ? 'cover' : 'contain'));
-            }}
-            aria-label={fitMode === 'cover' ? 'Fit full camera frame' : 'Fill screen'}
-            title={fitMode === 'cover' ? 'Fit wide frame' : 'Fill screen'}
-            className="text-white active:scale-90 transition"
-          >
-            {fitMode === 'cover' ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
-          </button>
-        </div>
       </div>
 
       {/* Story Mode Indicator */}
@@ -537,15 +493,34 @@ export function CameraView({
           />
         </div>
 
-        <div className="flex items-center justify-center gap-9 w-full px-6">
+        <div className="flex items-center justify-between gap-2 w-full px-3">
           {/* Gallery Import */}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="w-11 h-11 rounded-xl bg-black/40 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
+            className="w-10 h-10 shrink-0 rounded-xl bg-black/45 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
             aria-label="Gallery"
+            title="Gallery"
           >
-            <ImagePlus className="w-5 h-5" />
+            <ImagePlus className="w-4.5 h-4.5" />
+          </button>
+
+          {/* Flash Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(6);
+              setFlash((v) => !v);
+            }}
+            className={`w-10 h-10 shrink-0 rounded-xl border backdrop-blur-md flex items-center justify-center active:scale-90 transition ${
+              flash
+                ? 'bg-[#FFFC00]/20 border-[#FFFC00] text-[#FFFC00]'
+                : 'bg-black/45 border-white/25 text-white'
+            }`}
+            aria-label="Toggle flash"
+            title="Flash"
+          >
+            {flash ? <Zap className="w-4.5 h-4.5 fill-[#FFFC00]" /> : <ZapOff className="w-4.5 h-4.5" />}
           </button>
 
           {/* Shutter Button with Circular Video Progress Ring */}
@@ -564,7 +539,7 @@ export function CameraView({
               handleShutterUp();
             }}
             aria-label="Capture snap"
-            className={`relative w-22 h-22 rounded-full flex items-center justify-center transition active:scale-95 ${
+            className={`relative w-20 h-20 shrink-0 rounded-full flex items-center justify-center transition active:scale-95 ${
               recording ? 'scale-105' : ''
             }`}
           >
@@ -596,20 +571,57 @@ export function CameraView({
                 recording
                   ? 'w-7 h-7 rounded-md bg-[#FF2C55]'
                   : captureMode === 'video'
-                  ? 'w-14 h-14 rounded-full bg-[#FF2C55]'
-                  : 'w-15 h-15 rounded-full bg-white'
+                  ? 'w-13 h-13 rounded-full bg-[#FF2C55]'
+                  : 'w-14 h-14 rounded-full bg-white'
               }`}
             />
+          </button>
+
+          {/* Video Mode Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(6);
+              setCaptureMode((m) => (m === 'photo' ? 'video' : 'photo'));
+            }}
+            className={`w-10 h-10 shrink-0 rounded-xl border backdrop-blur-md flex items-center justify-center active:scale-90 transition ${
+              captureMode === 'video'
+                ? 'bg-[#FF2C55]/25 border-[#FF2C55] text-[#FF2C55]'
+                : 'bg-black/45 border-white/25 text-white'
+            }`}
+            aria-label="Toggle video mode"
+            title="Video mode"
+          >
+            <Video className="w-4.5 h-4.5" />
+          </button>
+
+          {/* Fit / Fill Preview Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(6);
+              setFitMode((m) => (m === 'contain' ? 'cover' : 'contain'));
+            }}
+            className={`w-10 h-10 shrink-0 rounded-xl border backdrop-blur-md flex items-center justify-center active:scale-90 transition ${
+              fitMode === 'cover'
+                ? 'bg-[#FFFC00]/20 border-[#FFFC00] text-[#FFFC00]'
+                : 'bg-black/45 border-white/25 text-white'
+            }`}
+            aria-label={fitMode === 'cover' ? 'Fit full camera frame' : 'Fill screen'}
+            title={fitMode === 'cover' ? 'Fit wide frame' : 'Fill screen'}
+          >
+            {fitMode === 'cover' ? <Minimize2 className="w-4.5 h-4.5" /> : <Maximize2 className="w-4.5 h-4.5" />}
           </button>
 
           {/* Flip Camera Button */}
           <button
             type="button"
             onClick={flipCamera}
-            className="w-11 h-11 rounded-xl bg-black/40 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
+            className="w-10 h-10 shrink-0 rounded-xl bg-black/45 border border-white/25 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
             aria-label="Switch camera"
+            title="Flip camera"
           >
-            <RefreshCw className="w-5 h-5" />
+            <RefreshCw className="w-4.5 h-4.5" />
           </button>
         </div>
 
