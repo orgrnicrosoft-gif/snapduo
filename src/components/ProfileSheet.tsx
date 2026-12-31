@@ -56,6 +56,7 @@ export function ProfileSheet({
   const [avatarUrl, setAvatarUrl] = useState<string | null>(me.avatar_url);
   const [soundEnabled, setSoundEnabled] = useState(me.sound_enabled);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [pfpError, setPfpError] = useState<string | null>(null);
 
   // Change Password state
@@ -111,6 +112,7 @@ export function ProfileSheet({
 
   const handleSave = async () => {
     setSaving(true);
+    setSaveError(null);
     try {
       await onSaveProfile({
         display_name: displayName.trim() || me.username,
@@ -121,6 +123,8 @@ export function ProfileSheet({
         sound_enabled: soundEnabled,
       });
       onClose();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not save profile.');
     } finally {
       setSaving(false);
     }
@@ -129,8 +133,12 @@ export function ProfileSheet({
   return (
     <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end">
       <div className="w-full max-h-[90%] bg-zinc-950 rounded-t-[32px] border-t border-zinc-800 flex flex-col overflow-hidden animate-slide-up">
+        {/* Drag Handle */}
+        <div className="shrink-0 flex justify-center pt-2.5 pb-0.5">
+          <span className="w-10 h-1 rounded-full bg-zinc-700" />
+        </div>
         {/* Header */}
-        <div className="shrink-0 px-5 pt-4 pb-3 flex items-center justify-between border-b border-zinc-800/80">
+        <div className="shrink-0 px-5 pt-2 pb-3 flex items-center justify-between border-b border-zinc-800/80">
           <h3 className="text-lg font-black text-white">Profile &amp; Settings</h3>
           <button
             type="button"
@@ -416,22 +424,27 @@ export function ProfileSheet({
         </div>
 
         {/* Footer Buttons */}
-        <div className="shrink-0 px-5 pt-3 pb-[calc(var(--safe-bottom)+14px)] border-t border-zinc-800 flex gap-2.5">
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="px-4 py-3 rounded-full bg-zinc-900 border border-zinc-800 text-red-400 text-xs font-extrabold flex items-center gap-1.5"
-          >
-            <LogOut className="w-4 h-4" /> Sign Out
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="flex-1 py-3 rounded-full bg-[#FFFC00] text-black text-sm font-extrabold active:scale-[0.98] transition disabled:opacity-60"
-          >
-            {saving ? 'Saving...' : 'Save Changes'}
-          </button>
+        <div className="shrink-0 px-5 pt-3 pb-[calc(var(--safe-bottom)+14px)] border-t border-zinc-800 space-y-2">
+          {saveError && (
+            <p className="text-[11px] font-bold text-red-400 text-center">{saveError}</p>
+          )}
+          <div className="flex gap-2.5">
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="px-4 py-3 rounded-full bg-zinc-900 border border-zinc-800 text-red-400 text-xs font-extrabold flex items-center gap-1.5"
+            >
+              <LogOut className="w-4 h-4" /> Sign Out
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="flex-1 py-3 rounded-full bg-[#FFFC00] text-black text-sm font-extrabold active:scale-[0.98] transition disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Changes'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

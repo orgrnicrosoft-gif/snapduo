@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Heart,
   Play,
@@ -12,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { MemoryItem, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
+import { formatTimeShort, triggerHaptic } from '../lib/media';
 
 interface MemoriesViewProps {
   partner: Profile | null;
@@ -58,8 +61,12 @@ export function MemoriesView({
   const [query, setQuery] = useState('');
   const [activeItem, setActiveItem] = useState<MemoryItem | null>(null);
   const [activeUrl, setActiveUrl] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [dragY, setDragY] = useState(0);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
+    setConfirmDelete(false);
     if (!activeItem) {
       setActiveUrl(null);
       return;
@@ -83,6 +90,17 @@ export function MemoriesView({
     if (trimmedQuery && !(m.caption || '').toLowerCase().includes(trimmedQuery)) return false;
     return true;
   });
+
+  const activeIndex = activeItem ? filtered.findIndex((m) => m.id === activeItem.id) : -1;
+
+  const stepMemory = (dir: -1 | 1) => {
+    if (activeIndex < 0) return;
+    const next = filtered[activeIndex + dir];
+    if (next) {
+      triggerHaptic(6);
+      setActiveItem(next);
+    }
+  };
 
   const handleDownload = () => {
     if (!activeUrl || !activeItem) return;
@@ -159,12 +177,28 @@ export function MemoriesView({
         {filtered.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-8 py-12">
             <div className="w-16 h-16 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-3xl mb-3">
-              📸
+              {memories.length === 0 ? '📸' : '🔍'}
             </div>
-            <p className="text-sm font-extrabold text-white">Nothing saved here yet</p>
-            <p className="text-xs text-zinc-400 mt-1">
-              Every snap you send or save is kept here forever.
+            <p className="text-sm font-extrabold text-white">
+              {memories.length === 0 ? 'Nothing saved here yet' : 'No matching memories'}
             </p>
+            <p className="text-xs text-zinc-400 mt-1">
+              {memories.length === 0
+                ? 'Every snap you send or save is kept here forever.'
+                : 'Try a different filter or clear your search.'}
+            </p>
+            {memories.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilter('all');
+                  setQuery('');
+                }}
+                className="mt-4 px-4 py-2 rounded-full bg-zinc-900 border border-zinc-700 text-xs font-extrabold text-[#FFFC00] active:scale-95 transition"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-3 gap-1.5">
@@ -192,17 +226,29 @@ export function MemoriesView({
         )}
       </div>
 
-      {/* Fullscreen Memory Viewer */}
+      {/* Fullscreen Memory Viewer (swipe left/right to browse, down to close) */}
       {activeItem && (
-        <div className="absolute inset-0 z-50 bg-black flex flex-col animate-pop-in">
-          <div className="absolute top-0 inset-x-0 pt-[calc(var(--safe-top)+12px)] px-4 flex items-center justify-between z-20">
+        <div
+          className="absolute inset-0 z-50 bg-black flex flex-col animate-pop-in"
+          style={{
+            transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
+            opacity: dragY > 0 ? Math.max(0.35, 1 - dragY / 320) : 1,
+            transition: dragY === 0 ? 'transform 0.2s ease, opacity 0.2s ease' : 'none',
+          }}
+        >
+          <div className="absolute top-0 inset-x-0 pt-[calc(var(--safe-top)+12px)] px-4 flex items-center justify-between z-20 bg-gradient-to-b from-black/70 to-transparent pb-6">
             <button
               type="button"
               onClick={() => setActiveItem(null)}
               className="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-white"
+              aria-label="Close memory"
             >
               <X className="w-5 h-5" />
             </button>
+            <span className="text-[11px] font-bold text-white/80">
+              {activeIndex >= 0 ? `${activeIndex + 1} / ${filtered.length} · ` : ''}
+              {formatTimeShort(activeItem.created_at)}
+            </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -232,27 +278,95 @@ export function MemoriesView({
             </div>
           </div>
 
-          <div className="flex-1 flex items-center justify-center">
+          <div
+            className="relative flex-1 flex items-center justify-center touch-pan-y"
+            onPointerDown={(e) => {
+              dragStartRef.current = { x: e.clientX, y: e.clientY };
+            }}
+            onPointerMove={(e) => {
+              if (!dragStartRef.current) return;
+              const dy = e.clientY - dragStartRef.current.y;
+              const dx = Math.abs(e.clientX - dragStartRef.current.x);
+              if (dy > 12 && dy > dx) setDragY(dy);
+            }}
+            onPointerUp={(e) => {
+              if (!dragStartRef.current) return;
+              const dx = e.clientX - dragStartRef.current.x;
+              const dy = e.clientY - dragStartRef.current.y;
+              dragStartRef.current = null;
+              if (dragY > 110 || (dy > 120 && dy > Math.abs(dx) * 1.4)) {
+                setDragY(0);
+                setActiveItem(null);
+                return;
+              }
+              setDragY(0);
+              if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+                stepMemory(dx < 0 ? 1 : -1);
+              }
+            }}
+            onPointerCancel={() => {
+              dragStartRef.current = null;
+              setDragY(0);
+            }}
+          >
             {!activeUrl ? (
               <div className="w-8 h-8 border-3 border-[#FFFC00] border-t-transparent rounded-full animate-spin" />
             ) : activeItem.media_type === 'video' ? (
               <video src={activeUrl} controls autoPlay playsInline className="w-full h-full object-contain" />
             ) : (
-              <img src={activeUrl} alt="memory" className="w-full h-full object-contain" />
+              <img src={activeUrl} alt="memory" className="w-full h-full object-contain select-none" />
+            )}
+
+            {activeIndex > 0 && (
+              <button
+                type="button"
+                onClick={() => stepMemory(-1)}
+                className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/45 flex items-center justify-center text-white/85 active:scale-90 transition"
+                aria-label="Previous memory"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+            )}
+            {activeIndex >= 0 && activeIndex < filtered.length - 1 && (
+              <button
+                type="button"
+                onClick={() => stepMemory(1)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/45 flex items-center justify-center text-white/85 active:scale-90 transition"
+                aria-label="Next memory"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            )}
+
+            {activeItem.caption && (
+              <div className="absolute bottom-3 inset-x-4 px-3.5 py-2 rounded-2xl bg-black/65 backdrop-blur-xs text-center text-xs font-semibold text-white pointer-events-none">
+                {activeItem.caption}
+              </div>
             )}
           </div>
 
           <div className="shrink-0 bg-zinc-950 px-4 pt-3 pb-[calc(var(--safe-bottom)+14px)] flex items-center justify-between gap-2 border-t border-white/10">
-            <button
-              type="button"
-              onClick={async () => {
-                await onDeleteMemory(activeItem);
-                setActiveItem(null);
-              }}
-              className="px-3 py-2.5 rounded-xl bg-zinc-900 text-red-400 text-xs font-bold flex items-center gap-1"
-            >
-              <Trash2 className="w-4 h-4" /> Delete
-            </button>
+            {confirmDelete ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  setConfirmDelete(false);
+                  await onDeleteMemory(activeItem);
+                  setActiveItem(null);
+                }}
+                className="px-3 py-2.5 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1 active:scale-95 transition"
+              >
+                Confirm?
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="px-3 py-2.5 rounded-xl bg-zinc-900 text-red-400 text-xs font-bold flex items-center gap-1"
+              >
+                <Trash2 className="w-4 h-4" /> Delete
+              </button>
+            )}
             <button
               type="button"
               onClick={async () => {

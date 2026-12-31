@@ -2,13 +2,19 @@ import { useRef, useState } from 'react';
 import {
   Bookmark,
   Clock,
+  GripHorizontal,
+  Maximize2,
+  Minimize2,
   Pencil,
+  RotateCcw,
   Send,
   Smile,
   Sparkles,
   Trash2,
   Type,
   Undo2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { CapturedDraft, Profile } from '../types';
@@ -56,6 +62,10 @@ export function SnapEditor({
   const [captionY, setCaptionY] = useState(62);
   const [stickers, setStickers] = useState<StickerItem[]>([]);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [draggingCaption, setDraggingCaption] = useState(false);
+  const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
+  const [muted, setMuted] = useState(true);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [timer, setTimer] = useState(5);
   const [showTimers, setShowTimers] = useState(false);
   const [busy, setBusy] = useState<'send' | 'story' | 'save' | null>(null);
@@ -91,6 +101,9 @@ export function SnapEditor({
       setStickers((prev) =>
         prev.map((s) => (s.id === draggingId ? { ...s, x: pt.x, y: pt.y } : s))
       );
+    } else if (draggingCaption) {
+      const pt = getRelPoint(e.clientX, e.clientY);
+      setCaptionY(Math.max(16, Math.min(82, pt.y)));
     }
   };
 
@@ -100,6 +113,17 @@ export function SnapEditor({
     }
     setCurrentStroke(null);
     setDraggingId(null);
+    setDraggingCaption(false);
+  };
+
+  const hasEdits = strokes.length > 0 || stickers.length > 0 || caption.trim().length > 0;
+
+  const clearEdits = () => {
+    setStrokes([]);
+    setStickers([]);
+    setCaption('');
+    setTool('none');
+    showToast('Edits cleared');
   };
 
   const addSticker = (emoji: string) => {
@@ -238,11 +262,15 @@ export function SnapEditor({
             autoPlay
             loop
             playsInline
-            muted
-            className="w-full h-full object-cover"
+            muted={muted}
+            className={`w-full h-full ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
           />
         ) : (
-          <img src={draft.previewUrl} alt="snap preview" className="w-full h-full object-cover pointer-events-none" />
+          <img
+            src={draft.previewUrl}
+            alt="snap preview"
+            className={`w-full h-full pointer-events-none ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
+          />
         )}
 
         {/* Freehand SVG overlay */}
@@ -284,12 +312,25 @@ export function SnapEditor({
           </button>
         ))}
 
-        {/* Classic Translucent Caption Bar */}
+        {/* Classic Translucent Caption Bar (drag grip to reposition) */}
         {(caption || tool === 'caption') && (
           <div
-            className="absolute inset-x-0 bg-black/60 backdrop-blur-xs py-2.5 px-4 flex items-center gap-2"
+            className="absolute inset-x-0 -translate-y-1/2 bg-black/60 backdrop-blur-xs py-2 px-3 flex items-center gap-2 z-10"
             style={{ top: `${captionY}%` }}
           >
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                if (tool === 'draw') return;
+                e.stopPropagation();
+                setDraggingCaption(true);
+              }}
+              className="text-white/60 touch-none cursor-grab active:cursor-grabbing shrink-0 p-1"
+              aria-label="Drag caption position"
+              title="Drag up or down"
+            >
+              <GripHorizontal className="w-4 h-4" />
+            </button>
             <input
               type="text"
               placeholder="Add text to your snap..."
@@ -307,7 +348,7 @@ export function SnapEditor({
                 type="button"
                 onPointerDown={(e) => e.preventDefault()}
                 onClick={() => setCaption('')}
-                className="text-white/60"
+                className="text-white/60 shrink-0 p-1"
                 aria-label="Clear caption"
               >
                 <Trash2 className="w-4 h-4" />
@@ -320,7 +361,10 @@ export function SnapEditor({
         <div className="absolute top-0 inset-x-0 pt-[calc(var(--safe-top)+12px)] px-4 flex items-start justify-between z-20">
           <button
             type="button"
-            onClick={onDiscard}
+            onClick={() => {
+              if (hasEdits) setConfirmDiscard(true);
+              else onDiscard();
+            }}
             className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center text-white active:scale-90 transition"
             aria-label="Discard"
           >
@@ -357,6 +401,25 @@ export function SnapEditor({
                 </button>
               </>
             )}
+            {draft.mediaType === 'video' && (
+              <button
+                type="button"
+                onClick={() => setMuted((m) => !m)}
+                className={muted ? 'text-zinc-300' : 'text-[#FFFC00]'}
+                aria-label={muted ? 'Unmute preview' : 'Mute preview'}
+              >
+                {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setFitMode((m) => (m === 'contain' ? 'cover' : 'contain'))}
+              className="text-white"
+              aria-label={fitMode === 'cover' ? 'Fit full frame' : 'Fill screen'}
+              title={fitMode === 'cover' ? 'Fit full frame' : 'Fill screen'}
+            >
+              {fitMode === 'cover' ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
+            </button>
             <button
               type="button"
               onClick={() => setShowTimers((v) => !v)}
@@ -368,6 +431,17 @@ export function SnapEditor({
                 {timer === 0 ? '∞' : `${timer}s`}
               </span>
             </button>
+            {hasEdits && (
+              <button
+                type="button"
+                onClick={clearEdits}
+                className="text-red-400 active:scale-90 transition"
+                aria-label="Clear edits"
+                title="Clear edits"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -398,19 +472,7 @@ export function SnapEditor({
           </div>
         )}
 
-        {/* Caption vertical mover slider */}
-        {tool === 'caption' && (
-          <div className="absolute left-3 top-1/2 -translate-y-1/2 bg-black/50 backdrop-blur-md px-2 py-3 rounded-full z-20">
-            <input
-              type="range"
-              min={18}
-              max={82}
-              value={captionY}
-              onChange={(e) => setCaptionY(Number(e.target.value))}
-              className="w-24 accent-[#FFFC00] -rotate-90 origin-center"
-            />
-          </div>
-        )}
+        {/* Removed rotated range slider; caption bar is now directly draggable */}
 
         {/* Timer Selector Popover */}
         {showTimers && (
@@ -453,6 +515,32 @@ export function SnapEditor({
                   {em}
                 </button>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* Discard confirmation modal */}
+        {confirmDiscard && (
+          <div className="absolute inset-0 bg-black/65 backdrop-blur-xs flex items-center justify-center p-6 z-40 animate-pop-in">
+            <div className="w-full max-w-[280px] bg-zinc-950 border border-zinc-800 rounded-3xl p-5 text-center shadow-2xl">
+              <p className="text-base font-black text-white">Discard snap?</p>
+              <p className="text-xs text-zinc-400 mt-1">Your text, drawings, and stickers will be lost.</p>
+              <div className="flex gap-2 mt-4">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscard(false)}
+                  className="flex-1 py-2.5 rounded-full bg-zinc-900 border border-zinc-800 text-xs font-bold text-white active:scale-95 transition"
+                >
+                  Keep editing
+                </button>
+                <button
+                  type="button"
+                  onClick={onDiscard}
+                  className="flex-1 py-2.5 rounded-full bg-red-600 text-xs font-extrabold text-white active:scale-95 transition"
+                >
+                  Discard
+                </button>
+              </div>
             </div>
           </div>
         )}

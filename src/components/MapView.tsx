@@ -123,6 +123,12 @@ export function MapView({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [selectedPin, setSelectedPin] = useState<'me' | 'partner' | null>(null);
   const [lightMap, setLightMap] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const hasMe = me.lat != null && me.lng != null;
   const hasPartner = Boolean(partner && partner.lat != null && partner.lng != null);
@@ -135,7 +141,7 @@ export function MapView({
 
   const partnerFresh = Boolean(
     partner?.location_updated_at &&
-      Date.now() - new Date(partner.location_updated_at).getTime() < 90_000
+      nowTick - new Date(partner.location_updated_at).getTime() < 90_000
   );
 
   const flashStatus = useCallback((msg: string, ms = 2200) => {

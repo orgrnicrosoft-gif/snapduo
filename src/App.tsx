@@ -376,6 +376,10 @@ export default function App() {
     ).length;
   }, [messages, myId]);
 
+  useEffect(() => {
+    document.title = unreadCount > 0 ? `(${unreadCount}) DuoSnap — Just Us Two` : 'DuoSnap — Just Us Two';
+  }, [unreadCount]);
+
   const hasUnseenStory = useMemo(() => {
     if (!partner) return false;
     return stories.some((s) => s.author_id === partner.id && !s.viewed_by_partner_at);
@@ -522,6 +526,14 @@ export default function App() {
       await markSnapViewed(currentMsg, isReplay);
       await refreshAll(myId);
     }
+  };
+
+  const handlePrevSnap = () => {
+    if (!viewingQueue || viewingQueue.index <= 0) return;
+    setViewingQueue({
+      ...viewingQueue,
+      index: viewingQueue.index - 1,
+    });
   };
 
   const handleAdvanceSnap = async () => {
@@ -681,6 +693,7 @@ export default function App() {
             onOpenCamera={() => setActiveTab('camera')}
             onOpenProfile={() => setShowProfile(true)}
             onStreakUpdated={() => refreshAll(me.id)}
+            onNotify={showToast}
           />
         </div>
 
@@ -765,6 +778,7 @@ export default function App() {
             soundEnabled={me.sound_enabled}
             queueIndex={viewingQueue.index}
             queueTotal={viewingQueue.msgs.length}
+            onPrev={handlePrevSnap}
             onNext={handleAdvanceSnap}
             onClose={handleCloseSnap}
             onSaveToMemories={handleSaveReceivedSnap}
@@ -812,7 +826,11 @@ export default function App() {
 
         {/* Floating Toast */}
         {toast && (
-          <div className="pointer-events-none absolute top-[calc(var(--safe-top)+14px)] left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full bg-zinc-900/95 border border-[#FFFC00]/50 text-[#FFFC00] text-xs font-extrabold shadow-2xl animate-pop-in">
+          <div
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full bg-zinc-900/95 border border-[#FFFC00]/50 text-[#FFFC00] text-xs font-extrabold shadow-2xl animate-pop-in ${
+              isOnline ? 'top-[calc(var(--safe-top)+14px)]' : 'top-[calc(var(--safe-top)+44px)]'
+            }`}
+          >
             {toast}
           </div>
         )}

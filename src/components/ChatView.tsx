@@ -27,6 +27,7 @@ interface ChatViewProps {
   onOpenCamera: () => void;
   onOpenProfile: () => void;
   onStreakUpdated: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 function formatDayLabel(iso: string): string {
@@ -55,10 +56,17 @@ export function ChatView({
   onOpenCamera,
   onOpenProfile,
   onStreakUpdated,
+  onNotify,
 }: ChatViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Only show snaps and system alerts (no chat or calls)
   const snapFeed = messages.filter(
@@ -84,8 +92,10 @@ export function ChatView({
       await restoreStreak();
       playUiSound('streak', me.sound_enabled);
       onStreakUpdated();
+      onNotify?.('Streak restored! 🔥');
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not restore streak');
+      const msg = err instanceof Error ? err.message : 'Could not restore streak';
+      if (onNotify) onNotify(msg);
     } finally {
       setRestoring(false);
     }
@@ -93,7 +103,7 @@ export function ChatView({
 
   // Streak warning logic
   const streakCount = streak?.current_streak || 0;
-  const deadlineMs = streak?.deadline_at ? new Date(streak.deadline_at).getTime() - Date.now() : null;
+  const deadlineMs = streak?.deadline_at ? new Date(streak.deadline_at).getTime() - nowTick : null;
   const showHourglass = Boolean(streakCount > 0 && deadlineMs !== null && deadlineMs > 0 && deadlineMs < 4 * 3600 * 1000);
   const streakExpired = Boolean(deadlineMs !== null && deadlineMs <= 0 && (streak?.longest_streak || 0) > 0 && streakCount === 0);
 

@@ -48,6 +48,7 @@ export function AuthScreen({ onAuthenticated, notice }: AuthScreenProps) {
             placeholder="Username"
             autoCapitalize="none"
             autoCorrect="off"
+            autoComplete="username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             required
@@ -60,6 +61,7 @@ export function AuthScreen({ onAuthenticated, notice }: AuthScreenProps) {
           <input
             type={showPass ? 'text' : 'password'}
             placeholder="Password"
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required

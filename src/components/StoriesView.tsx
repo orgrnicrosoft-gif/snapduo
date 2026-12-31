@@ -2,15 +2,26 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Eye,
-  Heart,
   Plus,
   Trash2,
   X,
 } from 'lucide-react';
 import type { Profile, Story } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
-import { formatTimeShort } from '../lib/media';
+import { formatTimeShort, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
+
+const STORY_REACTIONS = ['❤️', '😂', '😍', '🔥'];
+
+function formatExpiry(createdAt: string, nowMs: number): string {
+  const expiresAt = new Date(createdAt).getTime() + 24 * 3600 * 1000;
+  const remMs = expiresAt - nowMs;
+  if (remMs <= 0) return 'Expiring soon';
+  const mins = Math.ceil(remMs / 60_000);
+  if (mins < 60) return `${mins}m left`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h left`;
+}
 
 interface StoriesViewProps {
   me: Profile;
@@ -60,8 +71,27 @@ export function StoriesView({
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [dragY, setDragY] = useState(0);
+  const dragStartYRef = useRef<number | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const holdStartRef = useRef<number>(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => {
+      window.clearInterval(id);
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+    };
+  }, []);
+
+  const requestDeleteConfirm = (storyId: string) => {
+    setConfirmDeleteId(storyId);
+    if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+    confirmTimerRef.current = window.setTimeout(() => setConfirmDeleteId(null), 3000);
+  };
 
   const myStories = stories.filter((s) => s.author_id === me.id);
   const partnerStories = stories.filter((s) => partner && s.author_id === partner.id);
@@ -252,7 +282,7 @@ export function StoriesView({
                         <div>
                           <p className="text-sm font-bold text-white">{author?.display_name || 'Story'}</p>
                           <p className="text-[11px] text-zinc-400">
-                            {formatTimeShort(s.created_at)}
+                            {formatTimeShort(s.created_at)} · {formatExpiry(s.created_at, nowTick)}
                             {s.caption ? ` · "${s.caption}"` : ''}
                           </p>
                           {isMine && s.viewed_by_partner_at && (
@@ -263,17 +293,31 @@ export function StoriesView({
                         </div>
                       </div>
                       {isMine && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteStory(s);
-                          }}
-                          className="p-2 text-zinc-500 hover:text-red-400"
-                          aria-label="Delete story"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        confirmDeleteId === s.id ? (
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteId(null);
+                              await onDeleteStory(s);
+                            }}
+                            className="px-2.5 py-1 rounded-full bg-red-600 text-white text-[11px] font-extrabold active:scale-95 transition"
+                          >
+                            Delete?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              requestDeleteConfirm(s.id);
+                            }}
+                            className="p-2 text-zinc-500 hover:text-red-400"
+                            aria-label="Delete story"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )
                       )}
                     </div>
                   );
@@ -285,7 +329,14 @@ export function StoriesView({
 
       {/* Fullscreen Segmented Story Viewer */}
       {viewerQueue && activeStory && (
-        <div className="absolute inset-0 z-50 bg-black flex flex-col animate-pop-in">
+        <div
+          className="absolute inset-0 z-50 bg-black flex flex-col animate-pop-in"
+          style={{
+            transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
+            opacity: dragY > 0 ? Math.max(0.35, 1 - dragY / 320) : 1,
+            transition: dragY === 0 ? 'transform 0.2s ease, opacity 0.2s ease' : 'none',
+          }}
+        >
           {/* Progress segments */}
           <div className="absolute top-0 inset-x-0 pt-[calc(var(--safe-top)+10px)] px-3 z-20 bg-gradient-to-b from-black/75 to-transparent pb-6">
             <div className="flex gap-1 mb-3">
@@ -305,7 +356,9 @@ export function StoriesView({
                 <Avatar profile={activeAuthor} size="sm" />
                 <div>
                   <p className="text-sm font-extrabold text-white leading-tight">{activeAuthor?.display_name}</p>
-                  <p className="text-[11px] text-white/70">{formatTimeShort(activeStory.created_at)}</p>
+                  <p className="text-[11px] text-white/70">
+                    {formatTimeShort(activeStory.created_at)} · {formatExpiry(activeStory.created_at, nowTick)}
+                  </p>
                 </div>
               </div>
               <button
@@ -318,16 +371,40 @@ export function StoriesView({
             </div>
           </div>
 
-          {/* Media + tap zones */}
+          {/* Media + tap zones + swipe down to dismiss */}
           <div
             className="relative flex-1 flex items-center justify-center touch-none"
-            onPointerDown={() => {
+            onPointerDown={(e) => {
               holdStartRef.current = Date.now();
+              dragStartYRef.current = e.clientY;
               setPaused(true);
             }}
-            onPointerUp={() => setPaused(false)}
-            onPointerCancel={() => setPaused(false)}
-            onPointerLeave={() => setPaused(false)}
+            onPointerMove={(e) => {
+              if (dragStartYRef.current === null) return;
+              const delta = e.clientY - dragStartYRef.current;
+              if (delta > 0) setDragY(delta);
+            }}
+            onPointerUp={() => {
+              const finalDrag = dragY;
+              dragStartYRef.current = null;
+              setPaused(false);
+              if (finalDrag > 110) {
+                setDragY(0);
+                setViewerQueue(null);
+              } else {
+                setDragY(0);
+              }
+            }}
+            onPointerCancel={() => {
+              dragStartYRef.current = null;
+              setDragY(0);
+              setPaused(false);
+            }}
+            onPointerLeave={() => {
+              dragStartYRef.current = null;
+              setDragY(0);
+              setPaused(false);
+            }}
           >
             {!viewerUrl ? (
               <div className="w-8 h-8 border-3 border-[#FFFC00] border-t-transparent rounded-full animate-spin" />
@@ -389,34 +466,56 @@ export function StoriesView({
                     ? `Viewed by ${partner?.display_name || 'sister'} ${activeStory.reaction || ''}`
                     : 'Not viewed yet'}
                 </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onDeleteStory(activeStory);
-                    setViewerQueue(null);
-                  }}
-                  className="text-red-400 font-bold flex items-center gap-1"
-                >
-                  <Trash2 className="w-4 h-4" /> Delete
-                </button>
+                {confirmDeleteId === activeStory.id ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setConfirmDeleteId(null);
+                      await onDeleteStory(activeStory);
+                      setViewerQueue(null);
+                    }}
+                    className="px-3 py-1.5 rounded-full bg-red-600 text-white text-xs font-extrabold active:scale-95 transition"
+                  >
+                    Confirm delete
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => requestDeleteConfirm(activeStory.id)}
+                    className="text-red-400 font-bold flex items-center gap-1"
+                  >
+                    <Trash2 className="w-4 h-4" /> Delete
+                  </button>
+                )}
               </div>
             ) : (
-              <div className="flex-1 flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-400">
-                  {activeStory.reaction ? `You sent ${activeStory.reaction}` : 'Tap heart to react'}
+              <div className="flex-1 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-zinc-400 truncate">
+                  {activeStory.reaction ? `Reacted ${activeStory.reaction}` : 'React'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => onReactStory(activeStory, '❤️')}
-                  className={`w-10 h-10 rounded-full flex items-center justify-center border active:scale-90 transition ${
-                    activeStory.reaction === '❤️'
-                      ? 'bg-red-500 border-red-400 text-white'
-                      : 'bg-zinc-900 border-zinc-700 text-white'
-                  }`}
-                  aria-label="Send heart"
-                >
-                  <Heart className={`w-5 h-5 ${activeStory.reaction === '❤️' ? 'fill-white' : ''}`} />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {STORY_REACTIONS.map((emoji) => {
+                    const selected = activeStory.reaction === emoji;
+                    return (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic(8);
+                          onReactStory(activeStory, emoji);
+                        }}
+                        className={`w-9 h-9 rounded-full flex items-center justify-center text-lg border active:scale-90 transition ${
+                          selected
+                            ? 'bg-[#FFFC00] border-[#FFFC00] scale-105 shadow-md'
+                            : 'bg-zinc-900 border-zinc-700'
+                        }`}
+                        aria-label={`React with ${emoji}`}
+                      >
+                        {emoji}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

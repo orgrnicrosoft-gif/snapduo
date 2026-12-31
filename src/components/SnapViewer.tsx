@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Bookmark, Camera, Check, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, Bookmark, Camera, Check, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
 import type { Message, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
 import { formatTimeShort, playUiSound, triggerHaptic } from '../lib/media';
@@ -12,6 +12,7 @@ interface SnapViewerProps {
   soundEnabled: boolean;
   queueIndex?: number;
   queueTotal?: number;
+  onPrev?: () => void;
   onNext: () => void;
   onClose: (finished: boolean) => void;
   onSaveToMemories?: (msg: Message) => Promise<void>;
@@ -26,6 +27,7 @@ export function SnapViewer({
   soundEnabled,
   queueIndex = 0,
   queueTotal = 1,
+  onPrev,
   onNext,
   onClose,
   onSaveToMemories,
@@ -39,7 +41,9 @@ export function SnapViewer({
   const [screenshotNotice, setScreenshotNotice] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNow, setSavedNow] = useState(false);
+  const [muted, setMuted] = useState(false);
   const [dragY, setDragY] = useState(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const dragStartYRef = useRef<number | null>(null);
   const pressStartTsRef = useRef<number>(0);
 
@@ -65,6 +69,14 @@ export function SnapViewer({
       alive = false;
     };
   }, [message.media_path]);
+
+  // Keep video playback synced with hold-to-pause
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (paused) vid.pause();
+    else vid.play().catch(() => {});
+  }, [paused, url]);
 
   // Timer countdown for timed snaps
   useEffect(() => {
@@ -143,7 +155,7 @@ export function SnapViewer({
         const delta = e.clientY - dragStartYRef.current;
         if (delta > 0) setDragY(delta);
       }}
-      onPointerUp={() => {
+      onPointerUp={(e) => {
         const heldMs = Date.now() - pressStartTsRef.current;
         const finalDrag = dragY;
         setPaused(false);
@@ -152,11 +164,17 @@ export function SnapViewer({
           onClose(true);
         } else {
           setDragY(0);
-          // Quick tap advances immediately to the next snap in the queue (just like Snapchat)
+          // Quick tap navigates multi-snap queues (left = prev, right = next) or advances/closes
           if (heldMs < 260 && finalDrag < 14 && !loading && !closedRef.current) {
             triggerHaptic(6);
-            closedRef.current = true;
-            onNext();
+            const rect = e.currentTarget.getBoundingClientRect();
+            const tappedLeft = e.clientX < rect.left + rect.width * 0.33;
+            if (tappedLeft && queueTotal > 1 && queueIndex > 0 && onPrev) {
+              onPrev();
+            } else {
+              closedRef.current = true;
+              onNext();
+            }
           }
         }
       }}
@@ -212,6 +230,21 @@ export function SnapViewer({
           </div>
 
           <div className="flex items-center gap-2">
+            {isVideo && url && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMuted((m) => !m);
+                }}
+                className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition"
+                aria-label={muted ? 'Unmute video' : 'Mute video'}
+              >
+                {muted ? <VolumeX className="w-4 h-4 text-zinc-300" /> : <Volume2 className="w-4 h-4 text-[#FFFC00]" />}
+              </button>
+            )}
             {onSaveToMemories && url && (
               <button
                 type="button"
@@ -272,9 +305,11 @@ export function SnapViewer({
           </div>
         ) : isVideo ? (
           <video
+            ref={videoRef}
             src={url}
             autoPlay
             playsInline
+            muted={muted}
             controls={false}
             onEnded={() => {
               if (!closedRef.current) {
@@ -300,7 +335,7 @@ export function SnapViewer({
       {screenshotNotice && (
         <div className="absolute bottom-8 left-1/2 -translate-x-1/2 px-4 py-2.5 rounded-full bg-red-600 text-white text-xs font-extrabold flex items-center gap-2 shadow-xl z-30 animate-pop-in">
           <AlertTriangle className="w-4 h-4" />
-          Screenshot detected! Alert sent to chat.
+          Screenshot detected! Alert added to Snaps.
         </div>
       )}
 
@@ -309,7 +344,7 @@ export function SnapViewer({
           {paused
             ? 'Paused'
             : queueTotal > 1
-            ? `Tap for next (${queueIndex + 1}/${queueTotal}) · Hold to pause`
+            ? `Tap left/right (${queueIndex + 1}/${queueTotal}) · Hold to pause`
             : 'Tap to close · Hold to pause'}
         </span>
         {onSnapBack && (
