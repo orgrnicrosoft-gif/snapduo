@@ -501,6 +501,7 @@ export default function App() {
       blob: file,
       previewUrl: URL.createObjectURL(file),
       duration: isVideo ? 8 : undefined,
+      source: 'gallery',
     });
   };
 

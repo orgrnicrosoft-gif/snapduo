@@ -28,6 +28,25 @@ const RING_RADIUS = 41;
 const RING_CIRC = 2 * Math.PI * RING_RADIUS;
 const DEFAULT_MIN_ZOOM = 1;
 const DEFAULT_MAX_ZOOM = 4;
+const TARGET_ASPECT = 9 / 16;
+const VIDEO_OUT_W = 720;
+const VIDEO_OUT_H = 1280;
+
+function computeNineSixteenCrop(vw: number, vh: number, zoomFactor: number) {
+  let cropW = vw;
+  let cropH = vh;
+  if (vw / vh > TARGET_ASPECT) {
+    cropW = vh * TARGET_ASPECT;
+  } else {
+    cropH = vw / TARGET_ASPECT;
+  }
+  const z = zoomFactor > 1.01 ? zoomFactor : 1;
+  const sw = cropW / z;
+  const sh = cropH / z;
+  const sx = (vw - sw) / 2;
+  const sy = (vh - sh) / 2;
+  return { cropW, cropH, sx, sy, sw, sh };
+}
 
 interface CameraCapabilities {
   zoom?: { min: number; max: number; step?: number };
@@ -55,6 +74,11 @@ export function CameraView({
   const lastTapRef = useRef<number>(0);
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef<number>(1);
+  const recordRafRef = useRef<number | null>(null);
+  const recordCanvasStreamRef = useRef<MediaStream | null>(null);
+  const liveZoomRef = useRef(1);
+  const liveHwZoomRef = useRef(false);
+  const liveFacingRef = useRef<'user' | 'environment'>('user');
 
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
   const [flash, setFlash] = useState(false);
@@ -73,6 +97,10 @@ export function CameraView({
   const [minZoom, setMinZoom] = useState(DEFAULT_MIN_ZOOM);
   const [maxZoom, setMaxZoom] = useState(DEFAULT_MAX_ZOOM);
   const [hwZoom, setHwZoom] = useState(false);
+
+  liveZoomRef.current = zoom;
+  liveHwZoomRef.current = hwZoom;
+  liveFacingRef.current = facing;
 
   const showFlashNote = useCallback((msg: string) => {
     setFlashNote(msg);
@@ -296,25 +324,21 @@ export function CameraView({
     const canvas = document.createElement('canvas');
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    canvas.width = vw;
-    canvas.height = vh;
+    const { cropW, sx, sy, sw, sh } = computeNineSixteenCrop(vw, vh, hwZoom ? 1 : zoom);
+
+    // Export an exact 9:16 vertical snap (720x1280 to 1080x1920)
+    const outW = Math.min(1080, Math.max(720, Math.round(cropW)));
+    const outH = Math.round((outW * 16) / 9);
+    canvas.width = outW;
+    canvas.height = outH;
     const ctx = canvas.getContext('2d')!;
 
     if (facing === 'user') {
-      ctx.translate(vw, 0);
+      ctx.translate(outW, 0);
       ctx.scale(-1, 1);
     }
 
-    // If using digital zoom, crop the center region so the photo matches the preview
-    if (!hwZoom && zoom > 1.01) {
-      const sw = vw / zoom;
-      const sh = vh / zoom;
-      const sx = (vw - sw) / 2;
-      const sy = (vh - sh) / 2;
-      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, vw, vh);
-    } else {
-      ctx.drawImage(video, 0, 0, vw, vh);
-    }
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
 
     setFlashBurst(false);
     canvas.toBlob(
@@ -324,12 +348,24 @@ export function CameraView({
           mediaType: 'photo',
           blob,
           previewUrl: URL.createObjectURL(blob),
+          source: 'camera',
         });
       },
       'image/jpeg',
       0.92
     );
   }, [facing, flash, hwZoom, me.sound_enabled, onCapture, zoom]);
+
+  const stopRecordingLoop = useCallback(() => {
+    if (recordRafRef.current !== null) {
+      window.cancelAnimationFrame(recordRafRef.current);
+      recordRafRef.current = null;
+    }
+    if (recordCanvasStreamRef.current) {
+      recordCanvasStreamRef.current.getTracks().forEach((t) => t.stop());
+      recordCanvasStreamRef.current = null;
+    }
+  }, []);
 
   const stopRecording = useCallback(() => {
     if (recordTimerRef.current) {
@@ -339,12 +375,14 @@ export function CameraView({
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop();
     }
+    stopRecordingLoop();
     setRecording(false);
     setRecordProgress(0);
-  }, []);
+  }, [stopRecordingLoop]);
 
   const startRecording = useCallback(() => {
     const stream = streamRef.current;
+    const video = videoRef.current;
     if (!stream || recording) return;
     chunksRef.current = [];
     setRecordSeconds(0);
@@ -352,13 +390,45 @@ export function CameraView({
     setRecording(true);
     triggerHaptic([12, 30, 12]);
 
+    // Record camera videos into an exact 9:16 canvas stream (with mic audio)
+    let recordStream: MediaStream = stream;
+    if (video && video.videoWidth && typeof document.createElement('canvas').captureStream === 'function') {
+      const recCanvas = document.createElement('canvas');
+      recCanvas.width = VIDEO_OUT_W;
+      recCanvas.height = VIDEO_OUT_H;
+      const ctx = recCanvas.getContext('2d');
+      if (ctx) {
+        const drawFrame = () => {
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          if (vw && vh) {
+            const zoomFactor = liveHwZoomRef.current ? 1 : liveZoomRef.current;
+            const { sx, sy, sw, sh } = computeNineSixteenCrop(vw, vh, zoomFactor);
+            ctx.save();
+            if (liveFacingRef.current === 'user') {
+              ctx.translate(VIDEO_OUT_W, 0);
+              ctx.scale(-1, 1);
+            }
+            ctx.drawImage(video, sx, sy, sw, sh, 0, 0, VIDEO_OUT_W, VIDEO_OUT_H);
+            ctx.restore();
+          }
+          recordRafRef.current = window.requestAnimationFrame(drawFrame);
+        };
+        drawFrame();
+        const canvasStream = recCanvas.captureStream(30);
+        stream.getAudioTracks().forEach((track) => canvasStream.addTrack(track.clone()));
+        recordCanvasStreamRef.current = canvasStream;
+        recordStream = canvasStream;
+      }
+    }
+
     const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
       ? 'video/webm;codecs=vp8,opus'
       : MediaRecorder.isTypeSupported('video/mp4')
       ? 'video/mp4'
       : 'video/webm';
 
-    const recorder = new MediaRecorder(stream, { mimeType: mime });
+    const recorder = new MediaRecorder(recordStream, { mimeType: mime });
     recorderRef.current = recorder;
 
     const startedAt = Date.now();
@@ -366,6 +436,7 @@ export function CameraView({
       if (ev.data.size > 0) chunksRef.current.push(ev.data);
     };
     recorder.onstop = () => {
+      stopRecordingLoop();
       const dur = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
       const blob = new Blob(chunksRef.current, { type: mime });
       if (blob.size > 0) {
@@ -374,6 +445,7 @@ export function CameraView({
           blob,
           previewUrl: URL.createObjectURL(blob),
           duration: dur,
+          source: 'camera',
         });
       }
     };
@@ -387,7 +459,7 @@ export function CameraView({
         stopRecording();
       }
     }, 80);
-  }, [onCapture, recording, stopRecording]);
+  }, [onCapture, recording, stopRecording, stopRecordingLoop]);
 
   const handleShutterDown = () => {
     if (captureMode === 'video') {
@@ -424,6 +496,7 @@ export function CameraView({
       blob: file,
       previewUrl: URL.createObjectURL(file),
       duration: isVideo ? 8 : undefined,
+      source: 'gallery',
     });
   };
 
@@ -437,25 +510,33 @@ export function CameraView({
 
   return (
     <div
-      className="relative flex-1 bg-black overflow-hidden touch-manipulation"
+      className="relative flex-1 bg-black overflow-hidden touch-manipulation flex items-center justify-center [container-type:size]"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
     >
-      {/* Live Video Preview (default Fit = full native wide sensor, zero accidental crop) */}
-      <video
-        ref={videoRef}
-        playsInline
-        muted
-        autoPlay
-        onClick={handlePreviewTap}
-        className="w-full h-full object-contain"
+      {/* Live 9:16 Vertical Camera Preview (matches exact captured snap crop) */}
+      <div
+        className="relative overflow-hidden bg-black"
         style={{
-          transform: `${facing === 'user' ? 'scaleX(-1) ' : ''}scale(${digitalScale})`,
-          transformOrigin: 'center center',
+          width: 'min(100cqw, calc(100cqh * 9 / 16))',
+          height: 'min(100cqh, calc(100cqw * 16 / 9))',
         }}
-      />
+      >
+        <video
+          ref={videoRef}
+          playsInline
+          muted
+          autoPlay
+          onClick={handlePreviewTap}
+          className="w-full h-full object-cover"
+          style={{
+            transform: `${facing === 'user' ? 'scaleX(-1) ' : ''}scale(${digitalScale})`,
+            transformOrigin: 'center center',
+          }}
+        />
+      </div>
 
       {/* White selfie flash burst */}
       {flashBurst && <div className="absolute inset-0 bg-white z-40 pointer-events-none" />}

@@ -98,6 +98,7 @@ export interface CapturedDraft {
   blob: Blob;
   previewUrl: string;
   duration?: number;
+  source?: 'camera' | 'gallery';
 }
 
 export type CallMode = 'audio' | 'video';

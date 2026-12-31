@@ -66,6 +66,7 @@ export function SnapEditor({
   const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
   const [muted, setMuted] = useState(true);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [mediaAspect, setMediaAspect] = useState<number>(draft.source === 'gallery' ? 1 : 9 / 16);
   const [timer, setTimer] = useState(5);
   const [showTimers, setShowTimers] = useState(false);
   const [busy, setBusy] = useState<'send' | 'story' | 'save' | null>(null);
@@ -268,132 +269,157 @@ export function SnapEditor({
   return (
     <div className="relative flex-1 bg-black flex flex-col overflow-hidden">
       {/* Stage */}
-      <div
-        ref={stageRef}
-        className={`relative flex-1 overflow-hidden ${tool === 'draw' ? 'touch-none cursor-crosshair' : ''}`}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-      >
-        {draft.mediaType === 'video' ? (
-          <video
-            src={draft.previewUrl}
-            autoPlay
-            loop
-            playsInline
-            muted={muted}
-            className={`w-full h-full ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
-          />
-        ) : (
-          <img
-            src={draft.previewUrl}
-            alt="snap preview"
-            className={`w-full h-full pointer-events-none ${fitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
-          />
-        )}
-
-        {/* Freehand SVG overlay */}
-        <svg
-          ref={svgRef}
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          className="absolute inset-0 w-full h-full pointer-events-none"
+      <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden [container-type:size]">
+        {/* Snug media frame: exact 9:16 for camera snaps, exact original aspect ratio for gallery uploads */}
+        <div
+          ref={stageRef}
+          className={`relative overflow-hidden ${tool === 'draw' ? 'touch-none cursor-crosshair' : ''}`}
+          style={{
+            width:
+              fitMode === 'cover'
+                ? '100%'
+                : `min(100cqw, calc(100cqh * ${mediaAspect}))`,
+            height:
+              fitMode === 'cover'
+                ? '100%'
+                : `min(100cqh, calc(100cqw / ${mediaAspect}))`,
+          }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
         >
-          {[...strokes, ...(currentStroke ? [currentStroke] : [])].map((s, idx) => (
-            <polyline
-              key={idx}
-              fill="none"
-              stroke={s.color}
-              strokeWidth="1.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={toPolyline(s.points)}
+          {draft.mediaType === 'video' ? (
+            <video
+              src={draft.previewUrl}
+              autoPlay
+              loop
+              playsInline
+              muted={muted}
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                if (v.videoWidth && v.videoHeight) {
+                  setMediaAspect(v.videoWidth / v.videoHeight);
+                }
+              }}
+              className="w-full h-full object-cover"
             />
-          ))}
-        </svg>
+          ) : (
+            <img
+              src={draft.previewUrl}
+              alt="snap preview"
+              onLoad={(e) => {
+                const im = e.currentTarget;
+                if (im.naturalWidth && im.naturalHeight) {
+                  setMediaAspect(im.naturalWidth / im.naturalHeight);
+                }
+              }}
+              className="w-full h-full object-cover pointer-events-none"
+            />
+          )}
 
-        {/* Draggable Stickers */}
-        {stickers.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            onPointerDown={(e) => {
-              if (tool === 'draw') return;
-              e.stopPropagation();
-              setDraggingId(s.id);
-            }}
-            onDoubleClick={() => setStickers((prev) => prev.filter((item) => item.id !== s.id))}
-            className="absolute -translate-x-1/2 -translate-y-1/2 text-5xl drop-shadow-xl touch-none select-none"
-            style={{ left: `${s.x}%`, top: `${s.y}%` }}
-            title="Drag to move · Double-tap to remove"
+          {/* Freehand SVG overlay */}
+          <svg
+            ref={svgRef}
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="absolute inset-0 w-full h-full pointer-events-none"
           >
-            {s.emoji}
-          </button>
-        ))}
+            {[...strokes, ...(currentStroke ? [currentStroke] : [])].map((s, idx) => (
+              <polyline
+                key={idx}
+                fill="none"
+                stroke={s.color}
+                strokeWidth="1.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={toPolyline(s.points)}
+              />
+            ))}
+          </svg>
 
-        {/* Classic Translucent Caption Bar (drag grip to reposition) */}
-        {(caption || tool === 'caption') && (
-          <div
-            className="absolute inset-x-0 -translate-y-1/2 bg-black/60 backdrop-blur-xs py-2 px-3 flex items-center gap-2 z-10"
-            style={{ top: `${captionY}%` }}
-          >
+          {/* Draggable Stickers */}
+          {stickers.map((s) => (
             <button
+              key={s.id}
               type="button"
               onPointerDown={(e) => {
                 if (tool === 'draw') return;
                 e.stopPropagation();
-                setDraggingCaption(true);
+                setDraggingId(s.id);
               }}
-              className="text-white/60 touch-none cursor-grab active:cursor-grabbing shrink-0 p-1"
-              aria-label="Drag caption position"
-              title="Drag up or down"
+              onDoubleClick={() => setStickers((prev) => prev.filter((item) => item.id !== s.id))}
+              className="absolute -translate-x-1/2 -translate-y-1/2 text-5xl drop-shadow-xl touch-none select-none"
+              style={{ left: `${s.x}%`, top: `${s.y}%` }}
+              title="Drag to move · Double-tap to remove"
             >
-              <GripHorizontal className="w-4 h-4" />
+              {s.emoji}
             </button>
-            <div className="w-full min-w-0 flex flex-col items-center">
-              <textarea
-                rows={1}
-                placeholder="Add text to your snap..."
-                value={caption}
-                onChange={(e) => {
-                  setCaption(e.target.value);
-                  e.target.style.height = 'auto';
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
-                }}
-                onFocus={(e) => {
-                  e.target.style.height = 'auto';
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
-                }}
-                onBlur={() => {
-                  if (tool === 'caption') setTool('none');
-                }}
-                autoFocus={tool === 'caption'}
-                maxLength={700}
-                className="w-full bg-transparent text-white text-center text-base leading-snug font-semibold placeholder:text-white/50 outline-none resize-none max-h-[220px] overflow-y-auto no-scrollbar"
-              />
-              {(tool === 'caption' || caption.length > 550) && (
-                <span
-                  className={`text-[10px] font-bold mt-0.5 ${
-                    caption.length >= 680 ? 'text-red-400' : 'text-white/55'
-                  }`}
-                >
-                  {caption.length}/700
-                </span>
-              )}
-            </div>
-            {caption && (
+          ))}
+
+          {/* Classic Translucent Caption Bar (drag grip to reposition) */}
+          {(caption || tool === 'caption') && (
+            <div
+              className="absolute inset-x-0 -translate-y-1/2 bg-black/60 backdrop-blur-xs py-2 px-3 flex items-center gap-2 z-10"
+              style={{ top: `${captionY}%` }}
+            >
               <button
                 type="button"
-                onPointerDown={(e) => e.preventDefault()}
-                onClick={() => setCaption('')}
-                className="text-white/60 shrink-0 p-1"
-                aria-label="Clear caption"
+                onPointerDown={(e) => {
+                  if (tool === 'draw') return;
+                  e.stopPropagation();
+                  setDraggingCaption(true);
+                }}
+                className="text-white/60 touch-none cursor-grab active:cursor-grabbing shrink-0 p-1"
+                aria-label="Drag caption position"
+                title="Drag up or down"
               >
-                <Trash2 className="w-4 h-4" />
+                <GripHorizontal className="w-4 h-4" />
               </button>
-            )}
-          </div>
-        )}
+              <div className="w-full min-w-0 flex flex-col items-center">
+                <textarea
+                  rows={1}
+                  placeholder="Add text to your snap..."
+                  value={caption}
+                  onChange={(e) => {
+                    setCaption(e.target.value);
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
+                  }}
+                  onFocus={(e) => {
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
+                  }}
+                  onBlur={() => {
+                    if (tool === 'caption') setTool('none');
+                  }}
+                  autoFocus={tool === 'caption'}
+                  maxLength={700}
+                  className="w-full bg-transparent text-white text-center text-base leading-snug font-semibold placeholder:text-white/50 outline-none resize-none max-h-[220px] overflow-y-auto no-scrollbar"
+                />
+                {(tool === 'caption' || caption.length > 550) && (
+                  <span
+                    className={`text-[10px] font-bold mt-0.5 ${
+                      caption.length >= 680 ? 'text-red-400' : 'text-white/55'
+                    }`}
+                  >
+                    {caption.length}/700
+                  </span>
+                )}
+              </div>
+              {caption && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => setCaption('')}
+                  className="text-white/60 shrink-0 p-1"
+                  aria-label="Clear caption"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Top Bar */}
         <div className="absolute top-0 inset-x-0 pt-[calc(var(--safe-top)+12px)] px-4 flex items-start justify-between z-20">
