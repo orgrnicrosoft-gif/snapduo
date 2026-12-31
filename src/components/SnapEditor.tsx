@@ -3,12 +3,9 @@ import {
   Bookmark,
   Clock,
   GripHorizontal,
-  Maximize2,
-  Minimize2,
   Pencil,
   RotateCcw,
   Send,
-  Smile,
   Sparkles,
   Trash2,
   Type,
@@ -18,14 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CapturedDraft, Profile } from '../types';
-import { DRAW_COLORS, SNAP_TIMERS, STICKER_EMOJIS } from '../lib/constants';
-
-interface StickerItem {
-  id: string;
-  emoji: string;
-  x: number; // percent 0-100
-  y: number;
-}
+import { DRAW_COLORS, SNAP_TIMERS } from '../lib/constants';
 
 interface Stroke {
   color: string;
@@ -54,16 +44,13 @@ export function SnapEditor({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  const [tool, setTool] = useState<'none' | 'draw' | 'caption' | 'stickers'>('none');
+  const [tool, setTool] = useState<'none' | 'draw' | 'caption'>('none');
   const [drawColor, setDrawColor] = useState(DRAW_COLORS[2]);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [currentStroke, setCurrentStroke] = useState<Stroke | null>(null);
   const [caption, setCaption] = useState('');
   const [captionY, setCaptionY] = useState(62);
-  const [stickers, setStickers] = useState<StickerItem[]>([]);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
   const [draggingCaption, setDraggingCaption] = useState(false);
-  const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
   const [muted, setMuted] = useState(true);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [mediaAspect, setMediaAspect] = useState<number>(draft.source === 'gallery' ? 1 : 9 / 16);
@@ -97,11 +84,6 @@ export function SnapEditor({
     if (tool === 'draw' && currentStroke) {
       const pt = getRelPoint(e.clientX, e.clientY);
       setCurrentStroke((prev) => (prev ? { ...prev, points: [...prev.points, pt] } : null));
-    } else if (draggingId) {
-      const pt = getRelPoint(e.clientX, e.clientY);
-      setStickers((prev) =>
-        prev.map((s) => (s.id === draggingId ? { ...s, x: pt.x, y: pt.y } : s))
-      );
     } else if (draggingCaption) {
       const pt = getRelPoint(e.clientX, e.clientY);
       setCaptionY(Math.max(16, Math.min(82, pt.y)));
@@ -113,26 +95,16 @@ export function SnapEditor({
       setStrokes((prev) => [...prev, currentStroke]);
     }
     setCurrentStroke(null);
-    setDraggingId(null);
     setDraggingCaption(false);
   };
 
-  const hasEdits = strokes.length > 0 || stickers.length > 0 || caption.trim().length > 0;
+  const hasEdits = strokes.length > 0 || caption.trim().length > 0;
 
   const clearEdits = () => {
     setStrokes([]);
-    setStickers([]);
     setCaption('');
     setTool('none');
     showToast('Edits cleared');
-  };
-
-  const addSticker = (emoji: string) => {
-    setStickers((prev) => [
-      ...prev,
-      { id: `${Date.now()}-${Math.random()}`, emoji, x: 40 + Math.random() * 20, y: 38 + Math.random() * 20 },
-    ]);
-    setTool('none');
   };
 
   const bakeFinalBlob = async (): Promise<Blob> => {
@@ -172,15 +144,6 @@ export function SnapEditor({
         else ctx.lineTo(px, py);
       });
       ctx.stroke();
-    }
-
-    // Draw emoji stickers
-    const stickerPx = Math.round(outW * 0.14);
-    ctx.font = `${stickerPx}px serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const s of stickers) {
-      ctx.fillText(s.emoji, (s.x / 100) * outW, (s.y / 100) * outH);
     }
 
     // Draw classic Snapchat translucent caption bar with newline + word wrapping so long text never clips
@@ -275,14 +238,8 @@ export function SnapEditor({
           ref={stageRef}
           className={`relative overflow-hidden ${tool === 'draw' ? 'touch-none cursor-crosshair' : ''}`}
           style={{
-            width:
-              fitMode === 'cover'
-                ? '100%'
-                : `min(100cqw, calc(100cqh * ${mediaAspect}))`,
-            height:
-              fitMode === 'cover'
-                ? '100%'
-                : `min(100cqh, calc(100cqw / ${mediaAspect}))`,
+            width: `min(100cqw, calc(100cqh * ${mediaAspect}))`,
+            height: `min(100cqh, calc(100cqw / ${mediaAspect}))`,
           }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -336,25 +293,6 @@ export function SnapEditor({
               />
             ))}
           </svg>
-
-          {/* Draggable Stickers */}
-          {stickers.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onPointerDown={(e) => {
-                if (tool === 'draw') return;
-                e.stopPropagation();
-                setDraggingId(s.id);
-              }}
-              onDoubleClick={() => setStickers((prev) => prev.filter((item) => item.id !== s.id))}
-              className="absolute -translate-x-1/2 -translate-y-1/2 text-5xl drop-shadow-xl touch-none select-none"
-              style={{ left: `${s.x}%`, top: `${s.y}%` }}
-              title="Drag to move · Double-tap to remove"
-            >
-              {s.emoji}
-            </button>
-          ))}
 
           {/* Classic Translucent Caption Bar (drag grip to reposition) */}
           {(caption || tool === 'caption') && (
@@ -446,24 +384,14 @@ export function SnapEditor({
               <span className="text-[9px] font-bold leading-none mt-0.5">Text</span>
             </button>
             {draft.mediaType === 'photo' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setTool(tool === 'draw' ? 'none' : 'draw')}
-                  className={tool === 'draw' ? 'text-[#FFFC00]' : 'text-white'}
-                  aria-label="Draw"
-                >
-                  <Pencil className="w-5 h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTool(tool === 'stickers' ? 'none' : 'stickers')}
-                  className={tool === 'stickers' ? 'text-[#FFFC00]' : 'text-white'}
-                  aria-label="Stickers"
-                >
-                  <Smile className="w-5 h-5" />
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => setTool(tool === 'draw' ? 'none' : 'draw')}
+                className={tool === 'draw' ? 'text-[#FFFC00]' : 'text-white'}
+                aria-label="Draw"
+              >
+                <Pencil className="w-5 h-5" />
+              </button>
             )}
             {draft.mediaType === 'video' && (
               <button
@@ -475,15 +403,6 @@ export function SnapEditor({
                 {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setFitMode((m) => (m === 'contain' ? 'cover' : 'contain'))}
-              className="text-white"
-              aria-label={fitMode === 'cover' ? 'Fit full frame' : 'Fill screen'}
-              title={fitMode === 'cover' ? 'Fit full frame' : 'Fill screen'}
-            >
-              {fitMode === 'cover' ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
-            </button>
             <button
               type="button"
               onClick={() => setShowTimers((v) => !v)}
@@ -559,36 +478,12 @@ export function SnapEditor({
           </div>
         )}
 
-        {/* Sticker Picker Drawer */}
-        {tool === 'stickers' && (
-          <div className="absolute inset-x-0 bottom-0 bg-zinc-950/92 backdrop-blur-xl rounded-t-3xl p-4 border-t border-white/10 z-30 animate-slide-up">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">Stickers</span>
-              <button type="button" onClick={() => setTool('none')} className="text-zinc-400">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="grid grid-cols-8 gap-2 max-h-48 overflow-y-auto no-scrollbar">
-              {STICKER_EMOJIS.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onClick={() => addSticker(em)}
-                  className="text-2xl p-1 rounded-lg hover:bg-white/10 active:scale-90 transition"
-                >
-                  {em}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* Discard confirmation modal */}
         {confirmDiscard && (
           <div className="absolute inset-0 bg-black/65 backdrop-blur-xs flex items-center justify-center p-6 z-40 animate-pop-in">
             <div className="w-full max-w-[280px] bg-zinc-950 border border-zinc-800 rounded-3xl p-5 text-center shadow-2xl">
               <p className="text-base font-black text-white">Discard snap?</p>
-              <p className="text-xs text-zinc-400 mt-1">Your text, drawings, and stickers will be lost.</p>
+              <p className="text-xs text-zinc-400 mt-1">Your text and drawings will be lost.</p>
               <div className="flex gap-2 mt-4">
                 <button
                   type="button"
