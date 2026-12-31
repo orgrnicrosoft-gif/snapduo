@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
   Camera,
+  Check,
+  CheckCheck,
   Flame,
   Hourglass,
   ImagePlus,
@@ -285,17 +287,37 @@ export function ChatView({
                     <div className="text-left min-w-0">
                       <p className="text-sm font-bold text-white truncate">
                         {isMe
-                          ? isOpened
-                            ? 'Opened · Tap to view'
-                            : isVideoSnap
+                          ? isVideoSnap
                             ? 'Sent Video Snap'
                             : 'Sent Snap'
                           : !isOpened
                           ? isVideoSnap
                             ? 'New Video Snap · Tap to view'
                             : 'New Snap · Tap to view'
-                          : 'Saved Snap · Tap to view'}
+                          : 'Opened Snap · Tap to view'}
                       </p>
+                      {isMe && (
+                        <p
+                          className={`text-[11px] font-bold flex items-center gap-1 mt-0.5 ${
+                            isOpened ? 'text-emerald-400' : 'text-amber-300/90'
+                          }`}
+                        >
+                          {isOpened ? (
+                            <>
+                              <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">
+                                Opened{partner?.display_name ? ` by ${partner.display_name}` : ''}
+                                {msg.opened_at ? ` · ${formatClock(msg.opened_at)}` : ''}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Check className="w-3.5 h-3.5 shrink-0" />
+                              <span>Delivered · Not opened yet</span>
+                            </>
+                          )}
+                        </p>
+                      )}
                       {msg.caption && (
                         <p className="text-[11px] text-zinc-400 truncate flex items-center gap-1 mt-0.5">
                           <Type className="w-3 h-3 shrink-0" />

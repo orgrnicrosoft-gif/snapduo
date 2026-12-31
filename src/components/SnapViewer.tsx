@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Bookmark, Camera, Check, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import { AlertTriangle, Bookmark, Camera, Check, CheckCheck, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
 import type { Message, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
-import { formatTimeShort, playUiSound, triggerHaptic } from '../lib/media';
+import { formatClock, formatTimeShort, playUiSound, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
 
 interface SnapViewerProps {
   message: Message;
   sender: Profile | null;
+  isMine?: boolean;
+  partnerName?: string;
   isReplay: boolean;
   soundEnabled: boolean;
   queueIndex?: number;
@@ -23,6 +25,8 @@ interface SnapViewerProps {
 export function SnapViewer({
   message,
   sender,
+  isMine = false,
+  partnerName,
   isReplay,
   soundEnabled,
   queueIndex = 0,
@@ -225,7 +229,25 @@ export function SnapViewer({
                   </span>
                 )}
               </p>
-              <p className="text-[11px] text-white/75">{formatTimeShort(message.created_at)}</p>
+              <p className="text-[11px] text-white/75 flex items-center gap-1">
+                <span>{formatTimeShort(message.created_at)}</span>
+                {isMine && (
+                  <>
+                    <span>·</span>
+                    {message.opened_at ? (
+                      <span className="text-emerald-400 font-bold inline-flex items-center gap-0.5">
+                        <CheckCheck className="w-3 h-3" />
+                        Opened{partnerName ? ` by ${partnerName}` : ''} at {formatClock(message.opened_at)}
+                      </span>
+                    ) : (
+                      <span className="text-amber-300 font-bold inline-flex items-center gap-0.5">
+                        <Check className="w-3 h-3" />
+                        Not opened yet
+                      </span>
+                    )}
+                  </>
+                )}
+              </p>
             </div>
           </div>
 
@@ -326,7 +348,7 @@ export function SnapViewer({
 
       {/* Video caption (photo captions are baked into the image) */}
       {isVideo && message.caption && (
-        <div className="absolute bottom-20 inset-x-0 bg-black/60 py-2.5 px-4 text-center text-sm font-semibold text-white">
+        <div className="absolute bottom-20 inset-x-0 bg-black/60 py-2.5 px-4 text-center text-sm font-semibold text-white whitespace-pre-wrap break-words max-h-44 overflow-y-auto no-scrollbar">
           {message.caption}
         </div>
       )}

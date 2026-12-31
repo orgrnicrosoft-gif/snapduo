@@ -182,32 +182,51 @@ export function SnapEditor({
       ctx.fillText(s.emoji, (s.x / 100) * outW, (s.y / 100) * outH);
     }
 
-    // Draw classic Snapchat translucent caption bar with word wrapping so long text never clips
+    // Draw classic Snapchat translucent caption bar with newline + word wrapping so long text never clips
     if (caption.trim()) {
-      const fontSize = Math.max(24, Math.round((stageRect ? 18 / stageRect.height : 0.025) * outH));
-      ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      let fontSize = Math.max(24, Math.round((stageRect ? 18 / stageRect.height : 0.025) * outH));
       const maxWidth = outW * 0.88;
-      const words = caption.trim().split(/\s+/);
-      const lines: string[] = [];
-      let line = '';
-      for (const word of words) {
-        const test = line ? `${line} ${word}` : word;
-        if (ctx.measureText(test).width > maxWidth && line) {
-          lines.push(line);
-          line = word;
-        } else {
-          line = test;
+      const maxBlockH = outH * 0.72;
+
+      const wrapText = (size: number) => {
+        ctx.font = `600 ${size}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        const wrapped: string[] = [];
+        for (const paragraph of caption.trim().split(/\r?\n/)) {
+          const words = paragraph.split(/\s+/).filter(Boolean);
+          if (words.length === 0) {
+            wrapped.push('');
+            continue;
+          }
+          let line = '';
+          for (const word of words) {
+            const test = line ? `${line} ${word}` : word;
+            if (ctx.measureText(test).width > maxWidth && line) {
+              wrapped.push(line);
+              line = word;
+            } else {
+              line = test;
+            }
+          }
+          if (line) wrapped.push(line);
         }
+        return wrapped;
+      };
+
+      let lines = wrapText(fontSize);
+      while (fontSize > 16 && lines.length * fontSize * 1.3 + Math.max(18, fontSize * 0.55) * 2 > maxBlockH) {
+        fontSize -= 2;
+        lines = wrapText(fontSize);
       }
-      if (line) lines.push(line);
 
       const lineHeight = fontSize * 1.3;
       const padY = Math.max(18, fontSize * 0.55);
       const barH = Math.max(54, lines.length * lineHeight + padY * 2);
-      const cy = (captionY / 100) * outH;
+      const rawCy = (captionY / 100) * outH;
+      const cy = Math.max(barH / 2 + 12, Math.min(outH - barH / 2 - 12, rawCy));
       ctx.fillStyle = 'rgba(0,0,0,0.58)';
       ctx.fillRect(0, cy - barH / 2, outW, barH);
       ctx.fillStyle = '#FFFFFF';
+      ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const startY = cy - ((lines.length - 1) * lineHeight) / 2;
@@ -331,18 +350,37 @@ export function SnapEditor({
             >
               <GripHorizontal className="w-4 h-4" />
             </button>
-            <input
-              type="text"
-              placeholder="Add text to your snap..."
-              value={caption}
-              onChange={(e) => setCaption(e.target.value)}
-              onBlur={() => {
-                if (tool === 'caption') setTool('none');
-              }}
-              autoFocus={tool === 'caption'}
-              maxLength={90}
-              className="w-full bg-transparent text-white text-center text-base font-semibold placeholder:text-white/50 outline-none"
-            />
+            <div className="w-full min-w-0 flex flex-col items-center">
+              <textarea
+                rows={1}
+                placeholder="Add text to your snap..."
+                value={caption}
+                onChange={(e) => {
+                  setCaption(e.target.value);
+                  e.target.style.height = 'auto';
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
+                }}
+                onFocus={(e) => {
+                  e.target.style.height = 'auto';
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
+                }}
+                onBlur={() => {
+                  if (tool === 'caption') setTool('none');
+                }}
+                autoFocus={tool === 'caption'}
+                maxLength={700}
+                className="w-full bg-transparent text-white text-center text-base leading-snug font-semibold placeholder:text-white/50 outline-none resize-none max-h-[220px] overflow-y-auto no-scrollbar"
+              />
+              {(tool === 'caption' || caption.length > 550) && (
+                <span
+                  className={`text-[10px] font-bold mt-0.5 ${
+                    caption.length >= 680 ? 'text-red-400' : 'text-white/55'
+                  }`}
+                >
+                  {caption.length}/700
+                </span>
+              )}
+            </div>
             {caption && (
               <button
                 type="button"

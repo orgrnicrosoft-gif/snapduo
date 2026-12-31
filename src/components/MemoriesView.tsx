@@ -338,8 +338,8 @@ export function MemoriesView({
               </button>
             )}
 
-            {activeItem.caption && (
-              <div className="absolute bottom-3 inset-x-4 px-3.5 py-2 rounded-2xl bg-black/65 backdrop-blur-xs text-center text-xs font-semibold text-white pointer-events-none">
+            {activeItem.media_type === 'video' && activeItem.caption && (
+              <div className="absolute bottom-3 inset-x-4 px-3.5 py-2 rounded-2xl bg-black/65 backdrop-blur-xs text-center text-xs font-semibold text-white pointer-events-none whitespace-pre-wrap break-words max-h-36 overflow-y-auto no-scrollbar">
                 {activeItem.caption}
               </div>
             )}

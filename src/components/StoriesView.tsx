@@ -450,7 +450,7 @@ export function StoriesView({
             />
 
             {activeStory.media_type === 'video' && activeStory.caption && (
-              <div className="absolute bottom-4 inset-x-0 bg-black/60 py-2 px-4 text-center text-sm font-semibold text-white">
+              <div className="absolute bottom-4 inset-x-0 bg-black/60 py-2 px-4 text-center text-sm font-semibold text-white whitespace-pre-wrap break-words max-h-44 overflow-y-auto no-scrollbar">
                 {activeStory.caption}
               </div>
             )}

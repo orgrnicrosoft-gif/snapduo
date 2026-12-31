@@ -774,6 +774,8 @@ export default function App() {
             key={viewingQueue.msgs[viewingQueue.index].id}
             message={viewingQueue.msgs[viewingQueue.index]}
             sender={viewingQueue.msgs[viewingQueue.index].sender_id === me.id ? me : partner}
+            isMine={viewingQueue.msgs[viewingQueue.index].sender_id === me.id}
+            partnerName={partner?.display_name}
             isReplay={viewingQueue.isReplay}
             soundEnabled={me.sound_enabled}
             queueIndex={viewingQueue.index}
