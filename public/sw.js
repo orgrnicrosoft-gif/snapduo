@@ -1,5 +1,5 @@
-const CACHE_NAME = 'duosnap-v3';
-const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const CACHE_NAME = 'duosnap-v4';
+const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

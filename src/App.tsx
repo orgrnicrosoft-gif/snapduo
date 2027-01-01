@@ -660,7 +660,7 @@ export default function App() {
     return (
       <PhoneShell>
         <div className="flex-1 bg-[#FFFC00] flex flex-col items-center justify-center">
-          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="DuoSnap" className="w-20 h-20 animate-bounce" />
+          <img src={`${import.meta.env.BASE_URL}icon-192.png`} alt="DuoSnap" className="w-20 h-20 rounded-2xl object-cover shadow-lg animate-bounce" />
           <p className="text-lg font-black text-black mt-3">DuoSnap</p>
         </div>
       </PhoneShell>

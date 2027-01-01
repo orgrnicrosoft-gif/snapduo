@@ -34,7 +34,7 @@ export function AuthScreen({ onAuthenticated, notice }: AuthScreenProps) {
       {/* Logo */}
       <div className="flex flex-col items-center text-center mb-10">
         <div className="w-20 h-20 rounded-[26px] bg-white shadow-[0_10px_30px_rgba(0,0,0,0.12)] flex items-center justify-center mb-3">
-          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="DuoSnap" className="w-16 h-16" />
+          <img src={`${import.meta.env.BASE_URL}icon-192.png`} alt="DuoSnap" className="w-16 h-16 rounded-2xl object-cover shadow-md" />
         </div>
         <h1 className="text-3xl font-black tracking-tight text-black">DuoSnap</h1>
       </div>

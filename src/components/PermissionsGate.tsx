@@ -206,7 +206,7 @@ export function PermissionsGate({ displayName, onLocationGranted, onDone }: Perm
     <div className="flex-1 flex flex-col justify-between bg-zinc-950 text-white px-6 pt-[calc(var(--safe-top)+32px)] pb-[calc(var(--safe-bottom)+24px)]">
       <div>
         <div className="w-14 h-14 rounded-2xl bg-[#FFFC00] flex items-center justify-center mb-5 shadow-lg">
-          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="DuoSnap" className="w-10 h-10" />
+          <img src={`${import.meta.env.BASE_URL}icon-192.png`} alt="DuoSnap" className="w-10 h-10 rounded-xl object-cover" />
         </div>
         <h1 className="text-2xl font-black tracking-tight">Hey {displayName}!</h1>
         <p className="text-sm text-zinc-400 mt-1.5 leading-relaxed">
