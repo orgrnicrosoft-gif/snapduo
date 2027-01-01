@@ -40,7 +40,7 @@ b2 bucket update --cors-rules '[
 ]' <YOUR_BUCKET_NAME> allPrivate
 ```
 
-*(Note: In the B2 web UI under **Bucket Settings → CORS Rules**, choose **Share everything in this bucket with every origin** or apply the JSON above so `s3_put` / `s3_get` / `s3_head` are enabled. You can restrict `allowedOrigins` to your exact web domain + `https://localhost` / `http://localhost` later.)*
+*(Important: Do **NOT** rely on the B2 web UI preset "Share everything in this bucket with every origin" — it omits `s3_put`, which causes `Failed to fetch` CORS errors on browser/Android uploads. Use the B2 CLI command above so `s3_put`, `s3_get`, and `s3_head` are explicitly allowed. You can restrict `allowedOrigins` to your exact web domain + `https://localhost` / `http://localhost` later.)*
 
 ## 4. Set secrets on Supabase
 Go to **Supabase Dashboard → Edge Functions → Secrets** and add:

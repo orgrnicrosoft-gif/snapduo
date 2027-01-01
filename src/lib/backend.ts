@@ -631,20 +631,33 @@ function resolveExternalMediaUrl(path: string): Promise<string | null> {
 
 async function uploadToExternalStorage(blob: Blob, objectPath: string): Promise<string> {
   if (!supabase) throw new Error('Supabase client is required for storage upload signing.');
-  const { data, error } = await supabase.functions.invoke('s3-media', {
-    body: { action: 'upload-url', path: objectPath },
-  });
+  let data: { ok?: boolean; url?: string; key?: string; error?: string } | null = null;
+  let error: { message?: string } | null = null;
+  try {
+    const res = await supabase.functions.invoke('s3-media', {
+      body: { action: 'upload-url', path: objectPath },
+    });
+    data = res.data;
+    error = res.error;
+  } catch (err) {
+    throw new Error(`s3-media signing failed: ${err instanceof Error ? err.message : 'network error'}`);
+  }
   if (error || !data?.ok || !data?.url || !data?.key) {
-    throw new Error(error?.message || data?.error || 'Could not get storage upload URL.');
+    throw new Error(error?.message || data?.error || 'Could not get storage upload URL from s3-media.');
   }
 
-  const putRes = await fetch(data.url as string, {
-    method: 'PUT',
-    headers: blob.type ? { 'Content-Type': blob.type } : undefined,
-    body: blob,
-  });
+  let putRes: Response;
+  try {
+    putRes = await fetch(data.url as string, {
+      method: 'PUT',
+      headers: blob.type ? { 'Content-Type': blob.type } : undefined,
+      body: blob,
+    });
+  } catch {
+    throw new Error('Blocked uploading to Backblaze B2 (CORS s3_put rule missing on bucket).');
+  }
   if (!putRes.ok) {
-    throw new Error(`Storage upload failed (${putRes.status}).`);
+    throw new Error(`Backblaze B2 upload failed (${putRes.status}).`);
   }
   return data.key as string;
 }
