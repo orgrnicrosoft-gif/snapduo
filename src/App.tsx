@@ -37,7 +37,7 @@ import {
   HEARTBEAT_INTERVAL_MS,
   TAB_SESSION_ID,
 } from './lib/sessionLock';
-import { distanceKm, findMatchingMemory, playUiSound } from './lib/media';
+import { distanceKm, findMatchingMemory, playUiSound, validateMediaFileSize } from './lib/media';
 import { isCloudConfigured, isSqliteMode } from './lib/supabase';
 import { PhoneShell } from './components/PhoneShell';
 import { AuthScreen } from './components/AuthScreen';
@@ -51,6 +51,7 @@ import { MemoriesView } from './components/MemoriesView';
 import { MapView } from './components/MapView';
 import { ProfileSheet } from './components/ProfileSheet';
 import { PermissionsGate } from './components/PermissionsGate';
+import { TextStatusComposer } from './components/TextStatusComposer';
 
 const PERMS_DONE_KEY = 'duosnap_perms_done_v1';
 
@@ -84,6 +85,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('camera');
   const [draft, setDraft] = useState<CapturedDraft | null>(null);
   const [storyMode, setStoryMode] = useState(false);
+  const [textStatusTarget, setTextStatusTarget] = useState<'snap' | 'story' | null>(null);
   const [viewingQueue, setViewingQueue] = useState<{ msgs: Message[]; index: number; isReplay: boolean } | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -455,40 +457,60 @@ export default function App() {
   };
 
   const handleSendSnap = async (blob: Blob, timer: number, caption: string) => {
-    if (!me || !partner || !draft) return;
-    const isVideo = draft.mediaType === 'video';
+    if (!me || !partner) return;
+    const sizeErr = validateMediaFileSize(blob);
+    if (sizeErr) {
+      showToast(sizeErr);
+      throw new Error(sizeErr);
+    }
+    const mediaType: 'photo' | 'video' = draft?.mediaType || 'photo';
+    const isVideo = mediaType === 'video';
     const created = await sendMessage({
       senderId: me.id,
       receiverId: partner.id,
       kind: isVideo ? 'snap_video' : 'snap_photo',
       mediaBlob: blob,
       mediaExt: inferMediaExt(blob, isVideo),
-      mediaDuration: draft.duration ?? null,
+      mediaDuration: draft?.duration ?? null,
       snapTimer: timer,
       caption: caption || null,
       saved: true,
     });
     // Automatically save a permanent copy to sender's Memories vault (deduplicated)
-    const saved = await saveMemory(me.id, draft.mediaType, blob, caption, false, created.id).catch(() => null);
+    const saved = await saveMemory(me.id, mediaType, blob, caption, false, created.id).catch(() => null);
     playUiSound('send', me.sound_enabled);
     discardDraft();
+    setTextStatusTarget(null);
     setActiveTab('chat');
     await refreshAll(me.id);
     showToast(saved && !saved.duplicate ? 'Snap sent & saved to Memories!' : 'Snap sent!');
   };
 
   const handlePostStory = async (blob: Blob, caption: string) => {
-    if (!me || !draft) return;
-    await postStory(me.id, draft.mediaType, blob, caption, draft.mediaType === 'video' ? draft.duration || 8 : 5);
-    const saved = await saveMemory(me.id, draft.mediaType, blob, caption, false).catch(() => null);
+    if (!me) return;
+    const sizeErr = validateMediaFileSize(blob);
+    if (sizeErr) {
+      showToast(sizeErr);
+      throw new Error(sizeErr);
+    }
+    const mediaType: 'photo' | 'video' = draft?.mediaType || 'photo';
+    const duration = mediaType === 'video' ? draft?.duration || 8 : caption.length > 200 ? 8 : 5;
+    await postStory(me.id, mediaType, blob, caption, duration);
+    const saved = await saveMemory(me.id, mediaType, blob, caption, false).catch(() => null);
     playUiSound('send', me.sound_enabled);
     discardDraft();
+    setTextStatusTarget(null);
     setActiveTab('stories');
     await refreshAll(me.id);
     showToast(saved && !saved.duplicate ? 'Added to Story & saved to Memories!' : 'Added to Story!');
   };
 
   const handleGallerySnapFromChat = (file: File) => {
+    const sizeErr = validateMediaFileSize(file);
+    if (sizeErr) {
+      showToast(sizeErr);
+      return;
+    }
     const isVideo = file.type.startsWith('video/');
     setDraft({
       mediaType: isVideo ? 'video' : 'photo',
@@ -607,12 +629,13 @@ export default function App() {
     if (!url) return;
     const res = await fetch(url);
     const blob = await res.blob();
+    const isVideo = item.media_type === 'video';
     await sendMessage({
       senderId: me.id,
       receiverId: partner.id,
-      kind: item.media_type === 'video' ? 'snap_video' : 'snap_photo',
+      kind: isVideo ? 'snap_video' : 'snap_photo',
       mediaBlob: blob,
-      mediaExt: item.media_type === 'video' ? 'webm' : 'jpg',
+      mediaExt: inferMediaExt(blob, isVideo),
       snapTimer: 5,
       caption: item.caption,
     });
@@ -717,11 +740,12 @@ export default function App() {
             me={me}
             partner={partner}
             streak={streak}
-            active={activeTab === 'camera' && !draft && !viewingQueue && !showProfile}
+            active={activeTab === 'camera' && !draft && !textStatusTarget && !viewingQueue && !showProfile}
             storyMode={storyMode}
             onCapture={setDraft}
             onOpenProfile={() => setShowProfile(true)}
             onOpenChat={() => setActiveTab('chat')}
+            onOpenTextStatus={() => setTextStatusTarget(storyMode ? 'story' : 'snap')}
           />
         </div>
 
@@ -734,6 +758,7 @@ export default function App() {
               setStoryMode(true);
               setActiveTab('camera');
             }}
+            onAddTextStory={() => setTextStatusTarget('story')}
             onMarkViewed={async (story) => {
               await updateStory(story.id, { viewed_by_partner_at: new Date().toISOString() });
               await refreshAll(me.id);
@@ -786,6 +811,17 @@ export default function App() {
               onPostStory={handlePostStory}
             />
           </div>
+        )}
+
+        {/* WhatsApp-style Text Status Composer */}
+        {textStatusTarget && !draft && (
+          <TextStatusComposer
+            partner={partner}
+            defaultTarget={textStatusTarget}
+            onClose={() => setTextStatusTarget(null)}
+            onSendSnap={handleSendSnap}
+            onPostStory={handlePostStory}
+          />
         )}
 
         {/* Snap Disappearing Viewer (supports multi-snap one-tap-by-one queue) */}
@@ -863,7 +899,7 @@ export default function App() {
       </div>
 
       {/* Bottom 5-Tab Navigation */}
-      {!draft && !viewingQueue && (
+      {!draft && !textStatusTarget && !viewingQueue && (
         <BottomNav
           activeTab={activeTab}
           onChange={(tab) => {

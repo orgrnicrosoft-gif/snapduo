@@ -277,3 +277,46 @@ export function triggerHaptic(pattern: number | number[] = 12): void {
     // ignore unsupported devices
   }
 }
+
+export const MAX_MEDIA_FILE_BYTES = 45 * 1024 * 1024; // 45 MB strict limit
+
+export function formatFileSizeMB(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function validateMediaFileSize(file: { size: number }): string | null {
+  if (file.size >= MAX_MEDIA_FILE_BYTES) {
+    return `File is ${formatFileSizeMB(file.size)}. Please choose an image or video under 45 MB.`;
+  }
+  return null;
+}
+
+export function isGifMedia(blobOrPath: Blob | string | null | undefined): boolean {
+  if (!blobOrPath) return false;
+  if (typeof blobOrPath === 'string') {
+    const clean = blobOrPath.split('?')[0].toLowerCase();
+    return clean.endsWith('.gif');
+  }
+  return (blobOrPath.type || '').toLowerCase().includes('gif');
+}
+
+const URL_MATCH_RE = /(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi;
+
+export function hasClickableUrl(text: string): boolean {
+  if (!text) return false;
+  URL_MATCH_RE.lastIndex = 0;
+  return URL_MATCH_RE.test(text);
+}
+
+export function normalizeSafeUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}

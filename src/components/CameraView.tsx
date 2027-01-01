@@ -4,12 +4,13 @@ import {
   Flame,
   ImagePlus,
   RefreshCw,
+  Type,
   Video,
   Zap,
   ZapOff,
 } from 'lucide-react';
 import type { CapturedDraft, Profile, StreakState } from '../types';
-import { playUiSound, triggerHaptic } from '../lib/media';
+import { playUiSound, triggerHaptic, validateMediaFileSize } from '../lib/media';
 import { Avatar } from './Avatar';
 
 interface CameraViewProps {
@@ -21,6 +22,7 @@ interface CameraViewProps {
   onCapture: (draft: CapturedDraft) => void;
   onOpenProfile: () => void;
   onOpenChat: () => void;
+  onOpenTextStatus?: () => void;
 }
 
 const MAX_VIDEO_SEC = 15;
@@ -62,6 +64,7 @@ export function CameraView({
   onCapture,
   onOpenProfile,
   onOpenChat,
+  onOpenTextStatus,
 }: CameraViewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -490,6 +493,11 @@ export function CameraView({
 
   const handleGalleryPick = (file: File | undefined) => {
     if (!file) return;
+    const sizeErr = validateMediaFileSize(file);
+    if (sizeErr) {
+      showFlashNote(sizeErr);
+      return;
+    }
     const isVideo = file.type.startsWith('video/');
     onCapture({
       mediaType: isVideo ? 'video' : 'photo',
@@ -570,20 +578,37 @@ export function CameraView({
           <span className="text-xs font-bold text-white max-w-[78px] truncate">{me.display_name}</span>
         </button>
 
-        {/* Partner streak pill */}
-        <button
-          type="button"
-          onClick={onOpenChat}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/40 backdrop-blur-md border border-white/10 active:scale-95 transition"
-        >
-          <Flame className="w-4 h-4 text-orange-400 fill-orange-400" />
-          <span className="text-xs font-extrabold text-white">{streakCount}</span>
-          {partner && (
-            <span className="text-[11px] font-medium text-white/75 max-w-[66px] truncate">
-              · {partner.display_name}
-            </span>
+        {/* Partner streak pill + Text Status button */}
+        <div className="flex items-center gap-2">
+          {onOpenTextStatus && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(6);
+                onOpenTextStatus();
+              }}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/40 backdrop-blur-md border border-white/15 text-white active:scale-95 transition"
+              aria-label="Create text status"
+              title="Text Status"
+            >
+              <Type className="w-3.5 h-3.5 text-[#FFFC00]" />
+              <span className="text-[11px] font-extrabold">Aa</span>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={onOpenChat}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/40 backdrop-blur-md border border-white/10 active:scale-95 transition"
+          >
+            <Flame className="w-4 h-4 text-orange-400 fill-orange-400" />
+            <span className="text-xs font-extrabold text-white">{streakCount}</span>
+            {partner && (
+              <span className="text-[11px] font-medium text-white/75 max-w-[66px] truncate">
+                · {partner.display_name}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Flash Feedback Pill */}
@@ -768,7 +793,7 @@ export function CameraView({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*,video/*"
+        accept="image/*,video/*,.gif"
         className="hidden"
         onChange={(e) => {
           handleGalleryPick(e.target.files?.[0]);

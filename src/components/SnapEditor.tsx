@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
 import {
   Clock,
-  GripHorizontal,
+  Link2,
   Pencil,
   RotateCcw,
   Send,
+  SmilePlus,
   Sparkles,
   Trash2,
   Type,
@@ -14,7 +15,16 @@ import {
   X,
 } from 'lucide-react';
 import type { CapturedDraft, Profile } from '../types';
-import { DRAW_COLORS, SNAP_TIMERS } from '../lib/constants';
+import { DRAW_COLORS, MAX_CAPTION_LENGTH, SNAP_TIMERS } from '../lib/constants';
+import { hasClickableUrl, isGifMedia } from '../lib/media';
+import {
+  DraggableSticker,
+  StickerPickerDrawer,
+  createEmojiSticker,
+  createPillSticker,
+  drawStickersOnCanvas,
+  type StickerItem,
+} from './StickerTools';
 
 interface Stroke {
   color: string;
@@ -40,14 +50,18 @@ export function SnapEditor({
 }: SnapEditorProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const captionInputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const [tool, setTool] = useState<'none' | 'draw' | 'caption'>('none');
+  const isGif = isGifMedia(draft.blob);
+  const canBakeCanvas = draft.mediaType === 'photo' && !isGif;
+
+  const [tool, setTool] = useState<'none' | 'draw' | 'caption' | 'stickers'>('none');
   const [drawColor, setDrawColor] = useState(DRAW_COLORS[2]);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [currentStroke, setCurrentStroke] = useState<Stroke | null>(null);
+  const [stickers, setStickers] = useState<StickerItem[]>([]);
+  const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
   const [caption, setCaption] = useState('');
-  const [captionY, setCaptionY] = useState(62);
-  const [draggingCaption, setDraggingCaption] = useState(false);
   const [muted, setMuted] = useState(true);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [mediaAspect, setMediaAspect] = useState<number>(draft.source === 'gallery' ? 1 : 9 / 16);
@@ -71,19 +85,17 @@ export function SnapEditor({
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (tool !== 'draw') return;
+    setSelectedStickerId(null);
+    if (tool !== 'draw' || !canBakeCanvas) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getRelPoint(e.clientX, e.clientY);
     setCurrentStroke({ color: drawColor, points: [pt] });
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (tool === 'draw' && currentStroke) {
+    if (tool === 'draw' && currentStroke && canBakeCanvas) {
       const pt = getRelPoint(e.clientX, e.clientY);
       setCurrentStroke((prev) => (prev ? { ...prev, points: [...prev.points, pt] } : null));
-    } else if (draggingCaption) {
-      const pt = getRelPoint(e.clientX, e.clientY);
-      setCaptionY(Math.max(16, Math.min(82, pt.y)));
     }
   };
 
@@ -92,21 +104,32 @@ export function SnapEditor({
       setStrokes((prev) => [...prev, currentStroke]);
     }
     setCurrentStroke(null);
-    setDraggingCaption(false);
   };
 
-  const hasEdits = strokes.length > 0 || caption.trim().length > 0;
+  const hasEdits = strokes.length > 0 || stickers.length > 0 || caption.trim().length > 0;
+  const hasLink = hasClickableUrl(caption);
 
   const clearEdits = () => {
     setStrokes([]);
+    setStickers([]);
+    setSelectedStickerId(null);
     setCaption('');
     setTool('none');
     showToast('Edits cleared');
   };
 
+  /**
+   * Bakes freehand drawings and stickers onto static photo images.
+   * - Videos & animated GIFs return their original blob untouched to preserve animation/playback.
+   * - Captions are NEVER baked into image pixels so hyperlinks stay clickable on all viewers!
+   */
   const bakeFinalBlob = async (): Promise<Blob> => {
-    if (draft.mediaType === 'video') {
-      // Video keeps raw blob + caption metadata
+    if (!canBakeCanvas) {
+      return draft.blob;
+    }
+
+    // If no drawings or stickers were added, preserve original static image bytes (PNG/WebP/JPG)
+    if (strokes.length === 0 && stickers.length === 0) {
       return draft.blob;
     }
 
@@ -117,7 +140,6 @@ export function SnapEditor({
       img.onerror = () => reject(new Error('Image load failed'));
     });
 
-    const stageRect = stageRef.current?.getBoundingClientRect();
     const outW = img.naturalWidth || 1080;
     const outH = img.naturalHeight || 1920;
     const canvas = document.createElement('canvas');
@@ -143,64 +165,16 @@ export function SnapEditor({
       ctx.stroke();
     }
 
-    // Draw classic Snapchat translucent caption bar with newline + word wrapping so long text never clips
-    if (caption.trim()) {
-      let fontSize = Math.max(24, Math.round((stageRect ? 18 / stageRect.height : 0.025) * outH));
-      const maxWidth = outW * 0.88;
-      const maxBlockH = outH * 0.72;
-
-      const wrapText = (size: number) => {
-        ctx.font = `600 ${size}px -apple-system, BlinkMacSystemFont, sans-serif`;
-        const wrapped: string[] = [];
-        for (const paragraph of caption.trim().split(/\r?\n/)) {
-          const words = paragraph.split(/\s+/).filter(Boolean);
-          if (words.length === 0) {
-            wrapped.push('');
-            continue;
-          }
-          let line = '';
-          for (const word of words) {
-            const test = line ? `${line} ${word}` : word;
-            if (ctx.measureText(test).width > maxWidth && line) {
-              wrapped.push(line);
-              line = word;
-            } else {
-              line = test;
-            }
-          }
-          if (line) wrapped.push(line);
-        }
-        return wrapped;
-      };
-
-      let lines = wrapText(fontSize);
-      while (fontSize > 16 && lines.length * fontSize * 1.3 + Math.max(18, fontSize * 0.55) * 2 > maxBlockH) {
-        fontSize -= 2;
-        lines = wrapText(fontSize);
-      }
-
-      const lineHeight = fontSize * 1.3;
-      const padY = Math.max(18, fontSize * 0.55);
-      const barH = Math.max(54, lines.length * lineHeight + padY * 2);
-      const rawCy = (captionY / 100) * outH;
-      const cy = Math.max(barH / 2 + 12, Math.min(outH - barH / 2 - 12, rawCy));
-      ctx.fillStyle = 'rgba(0,0,0,0.58)';
-      ctx.fillRect(0, cy - barH / 2, outW, barH);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const startY = cy - ((lines.length - 1) * lineHeight) / 2;
-      lines.forEach((l, i) => {
-        ctx.fillText(l, outW / 2, startY + i * lineHeight, maxWidth);
-      });
+    // Draw emoji & pill stickers
+    if (stickers.length > 0) {
+      drawStickersOnCanvas(ctx, stickers, outW, outH);
     }
 
     return new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error('Could not export snap'))),
         'image/jpeg',
-        0.9
+        0.92
       );
     });
   };
@@ -223,14 +197,18 @@ export function SnapEditor({
 
   const toPolyline = (pts: { x: number; y: number }[]) => pts.map((p) => `${p.x},${p.y}`).join(' ');
 
+  const openCaptionTool = () => {
+    setTool('caption');
+    window.setTimeout(() => captionInputRef.current?.focus(), 40);
+  };
+
   return (
     <div className="relative flex-1 bg-black flex flex-col overflow-hidden">
       {/* Stage */}
       <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden [container-type:size]">
-        {/* Snug media frame: exact 9:16 for camera snaps, exact original aspect ratio for gallery uploads */}
         <div
           ref={stageRef}
-          className={`relative overflow-hidden ${tool === 'draw' ? 'touch-none cursor-crosshair' : ''}`}
+          className={`relative overflow-hidden ${tool === 'draw' && canBakeCanvas ? 'touch-none cursor-crosshair' : ''}`}
           style={{
             width: `min(100cqw, calc(100cqh * ${mediaAspect}))`,
             height: `min(100cqh, calc(100cqw / ${mediaAspect}))`,
@@ -268,90 +246,56 @@ export function SnapEditor({
             />
           )}
 
-          {/* Freehand SVG overlay */}
-          <svg
-            ref={svgRef}
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            className="absolute inset-0 w-full h-full pointer-events-none"
-          >
-            {[...strokes, ...(currentStroke ? [currentStroke] : [])].map((s, idx) => (
-              <polyline
-                key={idx}
-                fill="none"
-                stroke={s.color}
-                strokeWidth="1.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={toPolyline(s.points)}
+          {/* Freehand SVG overlay (static photos only) */}
+          {canBakeCanvas && (
+            <svg
+              ref={svgRef}
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className="absolute inset-0 w-full h-full pointer-events-none"
+            >
+              {[...strokes, ...(currentStroke ? [currentStroke] : [])].map((s, idx) => (
+                <polyline
+                  key={idx}
+                  fill="none"
+                  stroke={s.color}
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={toPolyline(s.points)}
+                />
+              ))}
+            </svg>
+          )}
+
+          {/* Draggable stickers (static photos only) */}
+          {canBakeCanvas &&
+            stickers.map((s) => (
+              <DraggableSticker
+                key={s.id}
+                sticker={s}
+                selected={selectedStickerId === s.id}
+                stageRef={stageRef}
+                onSelect={() => setSelectedStickerId(s.id)}
+                onChange={(patch) =>
+                  setStickers((prev) =>
+                    prev.map((it) => (it.id === s.id ? { ...it, ...patch } : it))
+                  )
+                }
+                onRemove={() => {
+                  setStickers((prev) => prev.filter((it) => it.id !== s.id));
+                  setSelectedStickerId(null);
+                }}
               />
             ))}
-          </svg>
-
-          {/* Classic Translucent Caption Bar (drag grip to reposition) */}
-          {(caption || tool === 'caption') && (
-            <div
-              className="absolute inset-x-0 -translate-y-1/2 bg-black/60 backdrop-blur-xs py-2 px-3 flex items-center gap-2 z-10"
-              style={{ top: `${captionY}%` }}
-            >
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  if (tool === 'draw') return;
-                  e.stopPropagation();
-                  setDraggingCaption(true);
-                }}
-                className="text-white/60 touch-none cursor-grab active:cursor-grabbing shrink-0 p-1"
-                aria-label="Drag caption position"
-                title="Drag up or down"
-              >
-                <GripHorizontal className="w-4 h-4" />
-              </button>
-              <div className="w-full min-w-0 flex flex-col items-center">
-                <textarea
-                  rows={1}
-                  placeholder="Add text to your snap..."
-                  value={caption}
-                  onChange={(e) => {
-                    setCaption(e.target.value);
-                    e.target.style.height = 'auto';
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
-                  }}
-                  onFocus={(e) => {
-                    e.target.style.height = 'auto';
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
-                  }}
-                  onBlur={() => {
-                    if (tool === 'caption') setTool('none');
-                  }}
-                  autoFocus={tool === 'caption'}
-                  maxLength={700}
-                  className="w-full bg-transparent text-white text-center text-base leading-snug font-semibold placeholder:text-white/50 outline-none resize-none max-h-[220px] overflow-y-auto no-scrollbar"
-                />
-                {(tool === 'caption' || caption.length > 550) && (
-                  <span
-                    className={`text-[10px] font-bold mt-0.5 ${
-                      caption.length >= 680 ? 'text-red-400' : 'text-white/55'
-                    }`}
-                  >
-                    {caption.length}/700
-                  </span>
-                )}
-              </div>
-              {caption && (
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.preventDefault()}
-                  onClick={() => setCaption('')}
-                  className="text-white/60 shrink-0 p-1"
-                  aria-label="Clear caption"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          )}
         </div>
+
+        {/* GIF badge */}
+        {isGif && (
+          <div className="absolute top-[calc(var(--safe-top)+66px)] left-4 px-2.5 py-1 rounded-full bg-black/70 border border-[#FFFC00]/50 text-[#FFFC00] text-[10px] font-black tracking-wider z-20 pointer-events-none">
+            ANIMATED GIF
+          </div>
+        )}
 
         {/* Top Bar */}
         <div className="absolute top-0 inset-x-0 pt-[calc(var(--safe-top)+12px)] px-4 flex items-start justify-between z-20">
@@ -370,18 +314,27 @@ export function SnapEditor({
           <div className="flex flex-col gap-2.5 bg-black/40 backdrop-blur-md p-2 rounded-full">
             <button
               type="button"
-              onClick={() => setTool(tool === 'caption' ? 'none' : 'caption')}
+              onClick={() => (tool === 'caption' ? setTool('none') : openCaptionTool())}
               className={`flex flex-col items-center ${tool === 'caption' ? 'text-[#FFFC00]' : 'text-white'}`}
-              aria-label="Add text"
+              aria-label="Add caption"
             >
               <Type className="w-5 h-5" />
               <span className="text-[9px] font-bold leading-none mt-0.5">Text</span>
             </button>
-            {draft.mediaType === 'photo' && (
+            <button
+              type="button"
+              onClick={() => setTool(tool === 'stickers' ? 'none' : 'stickers')}
+              className={`flex flex-col items-center ${tool === 'stickers' ? 'text-[#FFFC00]' : 'text-white'}`}
+              aria-label="Stickers"
+            >
+              <SmilePlus className="w-5 h-5" />
+              <span className="text-[9px] font-bold leading-none mt-0.5">Sticker</span>
+            </button>
+            {canBakeCanvas && (
               <button
                 type="button"
                 onClick={() => setTool(tool === 'draw' ? 'none' : 'draw')}
-                className={tool === 'draw' ? 'text-[#FFFC00]' : 'text-white'}
+                className={`flex flex-col items-center ${tool === 'draw' ? 'text-[#FFFC00]' : 'text-white'}`}
                 aria-label="Draw"
               >
                 <Pencil className="w-5 h-5" />
@@ -412,7 +365,7 @@ export function SnapEditor({
               <button
                 type="button"
                 onClick={clearEdits}
-                className="text-red-400 active:scale-90 transition"
+                className="text-red-400 active:scale-90 transition flex flex-col items-center"
                 aria-label="Clear edits"
                 title="Clear edits"
               >
@@ -423,7 +376,7 @@ export function SnapEditor({
         </div>
 
         {/* Draw Color Palette */}
-        {tool === 'draw' && (
+        {tool === 'draw' && canBakeCanvas && (
           <div className="absolute top-[calc(var(--safe-top)+68px)] left-4 flex flex-col gap-2 bg-black/50 backdrop-blur-md p-2 rounded-full z-20">
             {DRAW_COLORS.map((c) => (
               <button
@@ -449,7 +402,33 @@ export function SnapEditor({
           </div>
         )}
 
-        {/* Removed rotated range slider; caption bar is now directly draggable */}
+        {/* Sticker Picker Drawer */}
+        {tool === 'stickers' && (
+          <StickerPickerDrawer
+            mode={canBakeCanvas ? 'canvas' : 'caption-emoji'}
+            onPickEmoji={(emoji) => {
+              if (canBakeCanvas) {
+                const st = createEmojiSticker(emoji);
+                setStickers((prev) => [...prev, st]);
+                setSelectedStickerId(st.id);
+                setTool('none');
+              } else {
+                setCaption((prev) => (prev + emoji).slice(0, MAX_CAPTION_LENGTH));
+              }
+            }}
+            onPickPill={
+              canBakeCanvas
+                ? (label, bg, color) => {
+                    const st = createPillSticker(label, bg, color);
+                    setStickers((prev) => [...prev, st]);
+                    setSelectedStickerId(st.id);
+                    setTool('none');
+                  }
+                : undefined
+            }
+            onClose={() => setTool('none')}
+          />
+        )}
 
         {/* Timer Selector Popover */}
         {showTimers && (
@@ -477,7 +456,7 @@ export function SnapEditor({
           <div className="absolute inset-0 bg-black/65 backdrop-blur-xs flex items-center justify-center p-6 z-40 animate-pop-in">
             <div className="w-full max-w-[280px] bg-zinc-950 border border-zinc-800 rounded-3xl p-5 text-center shadow-2xl">
               <p className="text-base font-black text-white">Discard snap?</p>
-              <p className="text-xs text-zinc-400 mt-1">Your text and drawings will be lost.</p>
+              <p className="text-xs text-zinc-400 mt-1">Your text, stickers, and drawings will be lost.</p>
               <div className="flex gap-2 mt-4">
                 <button
                   type="button"
@@ -505,8 +484,69 @@ export function SnapEditor({
         )}
       </div>
 
+      {/* WhatsApp-Status-style Live Caption Bar (700 chars + clickable links) */}
+      <div className="shrink-0 bg-zinc-950/95 border-t border-white/10 px-3 pt-2 pb-1.5">
+        <div className="flex items-end gap-2 bg-zinc-900 border border-zinc-800 rounded-2xl px-3 py-1.5">
+          <textarea
+            ref={captionInputRef}
+            rows={1}
+            placeholder="Add a caption or paste a link..."
+            value={caption}
+            onChange={(e) => {
+              setCaption(e.target.value.slice(0, MAX_CAPTION_LENGTH));
+              e.target.style.height = 'auto';
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+            }}
+            onFocus={(e) => {
+              setTool('caption');
+              e.target.style.height = 'auto';
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+            }}
+            onBlur={() => {
+              if (tool === 'caption') setTool('none');
+            }}
+            maxLength={MAX_CAPTION_LENGTH}
+            className="flex-1 bg-transparent text-white text-sm leading-snug placeholder:text-zinc-500 outline-none resize-none max-h-[120px] overflow-y-auto no-scrollbar py-1"
+          />
+          {caption && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setCaption('');
+                if (captionInputRef.current) captionInputRef.current.style.height = 'auto';
+              }}
+              className="text-zinc-500 hover:text-white p-1 shrink-0"
+              aria-label="Clear caption"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        {(caption.length > 0 || tool === 'caption') && (
+          <div className="flex items-center justify-between px-1.5 pt-1 text-[10px]">
+            <span className="inline-flex items-center gap-1 font-bold text-[#FFFC00]">
+              {hasLink ? (
+                <>
+                  <Link2 className="w-3 h-3" /> Link will be clickable when viewed
+                </>
+              ) : (
+                <span className="text-zinc-500 font-medium">Paste a URL to make it clickable</span>
+              )}
+            </span>
+            <span
+              className={`font-bold ${
+                caption.length >= 680 ? 'text-red-400' : 'text-zinc-500'
+              }`}
+            >
+              {caption.length}/{MAX_CAPTION_LENGTH}
+            </span>
+          </div>
+        )}
+      </div>
+
       {/* Bottom Action Bar */}
-      <div className="shrink-0 bg-zinc-950 px-4 pt-3 pb-[calc(var(--safe-bottom)+14px)] flex items-center justify-between gap-2.5 border-t border-white/10">
+      <div className="shrink-0 bg-zinc-950 px-4 pt-2 pb-[calc(var(--safe-bottom)+14px)] flex items-center justify-between gap-2.5">
         {defaultTarget === 'story' ? (
           <>
             <button

@@ -4,12 +4,14 @@ import {
   Eye,
   Plus,
   Trash2,
+  Type,
   X,
 } from 'lucide-react';
 import type { Profile, Story } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
-import { formatTimeShort, triggerHaptic } from '../lib/media';
+import { formatTimeShort, isGifMedia, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
+import { StatusCaptionBar } from './StatusCaptionBar';
 
 const STORY_REACTIONS = ['❤️', '😂', '😍', '🔥'];
 
@@ -28,6 +30,7 @@ interface StoriesViewProps {
   partner: Profile | null;
   stories: Story[];
   onAddStory: () => void;
+  onAddTextStory?: () => void;
   onMarkViewed: (story: Story) => void;
   onReactStory: (story: Story, emoji: string) => void;
   onDeleteStory: (story: Story) => Promise<void>;
@@ -53,7 +56,14 @@ function StoryThumb({ story }: { story: Story }) {
   return story.media_type === 'video' ? (
     <video src={url} className="w-full h-full object-cover" muted playsInline />
   ) : (
-    <img src={url} alt="story" className="w-full h-full object-cover" />
+    <div className="relative w-full h-full">
+      <img src={url} alt="story" className="w-full h-full object-cover" />
+      {isGifMedia(story.media_path) && (
+        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-black text-[#FFFC00]">
+          GIF
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -62,6 +72,7 @@ export function StoriesView({
   partner,
   stories,
   onAddStory,
+  onAddTextStory,
   onMarkViewed,
   onReactStory,
   onDeleteStory,
@@ -71,6 +82,8 @@ export function StoriesView({
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [captionExpanded, setCaptionExpanded] = useState(false);
+  const isPaused = paused || captionExpanded;
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [dragY, setDragY] = useState(0);
@@ -105,9 +118,9 @@ export function StoriesView({
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
-    if (paused) vid.pause();
+    if (isPaused) vid.pause();
     else vid.play().catch(() => {});
-  }, [paused, viewerUrl]);
+  }, [isPaused, viewerUrl]);
 
   useEffect(() => {
     if (!activeStory) {
@@ -131,14 +144,14 @@ export function StoriesView({
   }, [activeStory?.id]);
 
   useEffect(() => {
-    if (!activeStory || !viewerUrl || paused) return;
+    if (!activeStory || !viewerUrl || isPaused) return;
     const dur = (activeStory.duration || 5) * 1000;
     const tick = 60;
     const id = window.setInterval(() => {
       setProgress((prev) => Math.min(100, prev + (tick / dur) * 100));
     }, tick);
     return () => window.clearInterval(id);
-  }, [activeStory, paused, viewerUrl]);
+  }, [activeStory, isPaused, viewerUrl]);
 
   // Advance story outside setState updater to prevent StrictMode double-skip
   useEffect(() => {
@@ -166,13 +179,25 @@ export function StoriesView({
           <h2 className="text-xl font-black text-white tracking-tight">Stories</h2>
           <p className="text-[11px] text-zinc-400">24-hour moments just for you two</p>
         </div>
-        <button
-          type="button"
-          onClick={onAddStory}
-          className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#FFFC00] text-black text-xs font-extrabold active:scale-95 transition"
-        >
-          <Plus className="w-4 h-4 stroke-[2.5]" /> Add Story
-        </button>
+        <div className="flex items-center gap-2">
+          {onAddTextStory && (
+            <button
+              type="button"
+              onClick={onAddTextStory}
+              className="flex items-center gap-1 px-3 py-2 rounded-full bg-zinc-900 border border-zinc-800 text-[#FFFC00] text-xs font-extrabold active:scale-95 transition"
+              title="Text Status"
+            >
+              <Type className="w-3.5 h-3.5" /> Text
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onAddStory}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#FFFC00] text-black text-xs font-extrabold active:scale-95 transition"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" /> Add Story
+          </button>
+        </div>
       </div>
 
       {/* Story Circles Row */}
@@ -449,10 +474,12 @@ export function StoriesView({
               aria-label="Next story"
             />
 
-            {activeStory.media_type === 'video' && activeStory.caption && (
-              <div className="absolute bottom-4 inset-x-0 bg-black/60 py-2 px-4 text-center text-sm font-semibold text-white whitespace-pre-wrap break-words max-h-44 overflow-y-auto no-scrollbar">
-                {activeStory.caption}
-              </div>
+            {activeStory.caption && (
+              <StatusCaptionBar
+                caption={activeStory.caption}
+                onExpandChange={setCaptionExpanded}
+                className="absolute bottom-0 inset-x-0 z-25"
+              />
             )}
           </div>
 

@@ -42,7 +42,7 @@ ENV_PATH = ROOT_DIR / ".env"
 ACTIVE_WINDOW_SECONDS = 30
 ACTIVE_NOTIFY_COOLDOWN_SECONDS = 10 * 60
 MAX_JSON_BYTES = 5 * 1024 * 1024
-MAX_MEDIA_BYTES = 50 * 1024 * 1024
+MAX_MEDIA_BYTES = 45 * 1024 * 1024
 ALLOWED_FOLDERS = {"snap_photo", "snap_video", "voice", "stories", "memories"}
 ALLOWED_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "webm", "mp4", "mov", "m4a", "ogg"}
 
@@ -1140,8 +1140,8 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
             return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid file extension"})
 
         length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0 or length > MAX_MEDIA_BYTES:
-            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid file size"})
+        if length <= 0 or length >= MAX_MEDIA_BYTES:
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "File must be less than 45 MB"})
 
         raw = self.rfile.read(length)
         raw_key = (query.get("key") or [""])[0]

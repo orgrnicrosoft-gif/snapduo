@@ -380,7 +380,7 @@ export function ChatView({
         <input
           ref={fileRef}
           type="file"
-          accept="image/*,video/*"
+          accept="image/*,video/*,.gif"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];

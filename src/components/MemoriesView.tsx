@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import type { MemoryItem, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
-import { formatTimeShort, triggerHaptic } from '../lib/media';
+import { formatTimeShort, isGifMedia, triggerHaptic } from '../lib/media';
+import { StatusCaptionBar } from './StatusCaptionBar';
 
 interface MemoriesViewProps {
   partner: Profile | null;
@@ -44,7 +45,14 @@ function MemoryThumb({ item }: { item: MemoryItem }) {
   return item.media_type === 'video' ? (
     <video src={url} className="w-full h-full object-cover" muted playsInline />
   ) : (
-    <img src={url} alt="memory" className="w-full h-full object-cover" />
+    <div className="relative w-full h-full">
+      <img src={url} alt="memory" className="w-full h-full object-cover" />
+      {isGifMedia(item.media_path) && (
+        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-black text-[#FFFC00]">
+          GIF
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -105,9 +113,11 @@ export function MemoriesView({
 
   const handleDownload = () => {
     if (!activeUrl || !activeItem) return;
+    const extMatch = activeItem.media_path.split('?')[0].match(/\.([a-z0-9]+)$/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : activeItem.media_type === 'video' ? 'webm' : 'jpg';
     const a = document.createElement('a');
     a.href = activeUrl;
-    a.download = `duosnap-memory-${activeItem.id.slice(0, 6)}.${activeItem.media_type === 'video' ? 'webm' : 'jpg'}`;
+    a.download = `duosnap-memory-${activeItem.id.slice(0, 6)}.${ext}`;
     a.click();
   };
 
@@ -339,10 +349,11 @@ export function MemoriesView({
               </button>
             )}
 
-            {activeItem.media_type === 'video' && activeItem.caption && (
-              <div className="absolute bottom-3 inset-x-4 px-3.5 py-2 rounded-2xl bg-black/65 backdrop-blur-xs text-center text-xs font-semibold text-white pointer-events-none whitespace-pre-wrap break-words max-h-36 overflow-y-auto no-scrollbar">
-                {activeItem.caption}
-              </div>
+            {activeItem.caption && (
+              <StatusCaptionBar
+                caption={activeItem.caption}
+                className="absolute bottom-0 inset-x-0 z-25"
+              />
             )}
           </div>
 

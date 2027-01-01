@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bookmark, Camera, Check, CheckCheck, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
 import type { MemoryItem, Message, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
-import { formatClock, formatTimeShort, playUiSound, triggerHaptic } from '../lib/media';
+import { formatClock, formatTimeShort, isGifMedia, playUiSound, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
+import { StatusCaptionBar } from './StatusCaptionBar';
 
 interface SnapViewerProps {
   message: Message;
@@ -45,6 +46,7 @@ export function SnapViewer({
   const [url, setUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [paused, setPaused] = useState(false);
+  const [captionExpanded, setCaptionExpanded] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [screenshotNotice, setScreenshotNotice] = useState(false);
   const [busyMemory, setBusyMemory] = useState(false);
@@ -58,6 +60,8 @@ export function SnapViewer({
   const closedRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
   const isVideo = message.kind === 'snap_video';
+  const isGif = !isVideo && isGifMedia(message.media_path);
+  const isPaused = paused || captionExpanded;
   const totalSec = message.snap_timer === 0 ? 0 : message.snap_timer || (isVideo ? message.media_duration || 10 : 5);
   const currentMemory = localMemory !== undefined ? localMemory : (savedMemory ?? null);
 
@@ -87,19 +91,19 @@ export function SnapViewer({
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
-    if (paused) vid.pause();
+    if (isPaused) vid.pause();
     else vid.play().catch(() => {});
-  }, [paused, url]);
+  }, [isPaused, url]);
 
   // Timer countdown for timed snaps
   useEffect(() => {
-    if (loading || !url || totalSec === 0 || paused) return;
+    if (loading || !url || totalSec === 0 || isPaused) return;
     closedRef.current = false;
     const interval = window.setInterval(() => {
       setElapsed((prev) => Math.min(totalSec, prev + 0.1));
     }, 100);
     return () => window.clearInterval(interval);
-  }, [loading, paused, totalSec, url]);
+  }, [loading, isPaused, totalSec, url]);
 
   // Advance to next snap (or close if last) outside setState updater
   useEffect(() => {
@@ -363,11 +367,20 @@ export function SnapViewer({
         )}
       </div>
 
-      {/* Video caption (photo captions are baked into the image) */}
-      {isVideo && message.caption && (
-        <div className="absolute bottom-20 inset-x-0 bg-black/60 py-2.5 px-4 text-center text-sm font-semibold text-white whitespace-pre-wrap break-words max-h-44 overflow-y-auto no-scrollbar">
-          {message.caption}
+      {/* GIF badge */}
+      {isGif && url && (
+        <div className="absolute top-[calc(var(--safe-top)+66px)] left-3.5 px-2 py-0.5 rounded bg-black/65 border border-white/20 text-[9px] font-black text-[#FFFC00] tracking-wider z-20 pointer-events-none">
+          GIF
         </div>
+      )}
+
+      {/* Live caption overlay with clickable hyperlinks (photos, GIFs & videos) */}
+      {message.caption && (
+        <StatusCaptionBar
+          caption={message.caption}
+          onExpandChange={setCaptionExpanded}
+          className="absolute bottom-14 inset-x-0 z-25"
+        />
       )}
 
       {/* Screenshot Alert Banner */}
