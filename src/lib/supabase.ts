@@ -6,6 +6,8 @@ const anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.
 export const BACKEND_MODE = (import.meta.env.VITE_BACKEND_MODE as string | undefined)?.trim().toLowerCase() || '';
 export const isSqliteMode = BACKEND_MODE === 'sqlite';
 
+export const STORAGE_PROVIDER = (import.meta.env.VITE_STORAGE_PROVIDER as string | undefined)?.trim().toLowerCase() || 'supabase';
+
 export const INVITE_CODE = (import.meta.env.VITE_INVITE_CODE as string | undefined)?.trim() || '';
 
 export const isCloudConfigured = Boolean(
@@ -15,6 +17,9 @@ export const isCloudConfigured = Boolean(
   !url.includes('YOUR_PROJECT') &&
   !anonKey.includes('YOUR_ANON_KEY')
 );
+
+export const isExternalStorageEnabled =
+  isCloudConfigured && (STORAGE_PROVIDER === 'b2' || STORAGE_PROVIDER === 'r2' || STORAGE_PROVIDER === 's3');
 
 export const supabase: SupabaseClient | null = isCloudConfigured
   ? createClient(url, anonKey, {

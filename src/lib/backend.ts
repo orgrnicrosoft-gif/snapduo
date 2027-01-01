@@ -23,7 +23,14 @@ import {
   setLocalSessionUserId,
   subscribeLocalSignals,
 } from './localStore';
-import { INVITE_CODE, isCloudConfigured, isSqliteMode, supabase, usernameToEmail } from './supabase';
+import {
+  INVITE_CODE,
+  isCloudConfigured,
+  isExternalStorageEnabled,
+  isSqliteMode,
+  supabase,
+  usernameToEmail,
+} from './supabase';
 import {
   sqliteChangePassword,
   sqliteClaimSession,
@@ -564,8 +571,84 @@ export async function updateMyProfile(userId: string, patch: Partial<Profile>): 
 }
 
 // ============================================================
-// MEDIA STORAGE
+// MEDIA STORAGE (Supabase Storage + Backblaze B2 / S3-compatible)
 // ============================================================
+const EXTERNAL_MEDIA_PREFIX_RE = /^(b2|r2|s3):/i;
+const isExternalMediaPath = (path: string | null | undefined): boolean =>
+  Boolean(path && EXTERNAL_MEDIA_PREFIX_RE.test(path));
+
+// Micro-batcher so loading Memories grid resolves all B2/S3 thumbnails in 1 Edge Function call
+let s3BatchQueue: Array<{
+  path: string;
+  resolve: (url: string | null) => void;
+}> = [];
+let s3BatchTimer: number | null = null;
+
+function flushS3ReadBatch(): void {
+  const batch = s3BatchQueue;
+  s3BatchQueue = [];
+  s3BatchTimer = null;
+  if (batch.length === 0) return;
+
+  if (!isCloudConfigured || !supabase) {
+    batch.forEach((item) => item.resolve(null));
+    return;
+  }
+
+  const paths = Array.from(new Set(batch.map((b) => b.path)));
+  supabase.functions
+    .invoke('s3-media', { body: { action: 'read-url', paths } })
+    .then(({ data, error }) => {
+      if (error || !data?.ok || !data?.urls) {
+        console.error('[s3-media] read-url failed:', error || data);
+        batch.forEach((item) => item.resolve(null));
+        return;
+      }
+      const urls = data.urls as Record<string, string>;
+      const ttlMs = Math.max(60, Number(data.expiresIn || 3600) - 60) * 1000;
+      const expiresAt = Date.now() + ttlMs;
+      for (const [k, u] of Object.entries(urls)) {
+        if (u) mediaUrlCache.set(k, { url: u, expiresAt });
+      }
+      batch.forEach((item) => {
+        item.resolve(urls[item.path] || null);
+      });
+    })
+    .catch((err) => {
+      console.error('[s3-media] read-url error:', err);
+      batch.forEach((item) => item.resolve(null));
+    });
+}
+
+function resolveExternalMediaUrl(path: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    s3BatchQueue.push({ path, resolve });
+    if (s3BatchTimer === null) {
+      s3BatchTimer = window.setTimeout(flushS3ReadBatch, 18);
+    }
+  });
+}
+
+async function uploadToExternalStorage(blob: Blob, objectPath: string): Promise<string> {
+  if (!supabase) throw new Error('Supabase client is required for storage upload signing.');
+  const { data, error } = await supabase.functions.invoke('s3-media', {
+    body: { action: 'upload-url', path: objectPath },
+  });
+  if (error || !data?.ok || !data?.url || !data?.key) {
+    throw new Error(error?.message || data?.error || 'Could not get storage upload URL.');
+  }
+
+  const putRes = await fetch(data.url as string, {
+    method: 'PUT',
+    headers: blob.type ? { 'Content-Type': blob.type } : undefined,
+    body: blob,
+  });
+  if (!putRes.ok) {
+    throw new Error(`Storage upload failed (${putRes.status}).`);
+  }
+  return data.key as string;
+}
+
 export async function uploadMedia(
   blob: Blob,
   folder: string,
@@ -577,6 +660,9 @@ export async function uploadMedia(
   }
   const safeKey = opts?.key ? opts.key.replace(/[^a-z0-9_-]/gi, '').slice(0, 120) : '';
   const path = `${folder}/${safeKey || generateId()}.${ext}`;
+  if (isExternalStorageEnabled && supabase) {
+    return uploadToExternalStorage(blob, path);
+  }
   if (isCloudConfigured && supabase) {
     const { error } = await supabase.storage.from(BUCKET).upload(path, blob, {
       contentType: blob.type || undefined,
@@ -600,6 +686,10 @@ export async function resolveMediaUrl(path: string | null): Promise<string | nul
     return cached.url;
   }
 
+  if (isExternalMediaPath(path)) {
+    return resolveExternalMediaUrl(path);
+  }
+
   if (isCloudConfigured && supabase) {
     const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 3600);
     if (error || !data?.signedUrl) return null;
@@ -618,6 +708,10 @@ export async function removeMedia(path: string | null): Promise<void> {
   mediaUrlCache.delete(path);
   if (isSqliteMode) {
     await sqliteDeleteMedia(path);
+  } else if (isExternalMediaPath(path) && isCloudConfigured && supabase) {
+    await supabase.functions
+      .invoke('s3-media', { body: { action: 'delete', paths: [path] } })
+      .catch(() => {});
   } else if (isCloudConfigured && supabase) {
     await supabase.storage.from(BUCKET).remove([path]).catch(() => {});
   } else {
@@ -1079,15 +1173,16 @@ export async function deleteMemory(item: MemoryItem): Promise<void> {
   if (isSqliteMode) {
     return sqliteDeleteMemory(item.id);
   }
+  const normalizedPath = (item.media_path || '').replace(EXTERNAL_MEDIA_PREFIX_RE, '');
   if (isCloudConfigured && supabase) {
     const { error } = await supabase.from('memories').delete().eq('id', item.id);
     if (error) throw error;
-    if (item.media_path && item.media_path.startsWith('memories/')) {
+    if (normalizedPath.startsWith('memories/')) {
       await removeMedia(item.media_path);
     }
     return;
   }
-  if (item.media_path && item.media_path.startsWith('memories/')) {
+  if (normalizedPath.startsWith('memories/')) {
     await removeMedia(item.media_path);
   }
   const state = loadLocalState();
