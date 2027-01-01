@@ -71,6 +71,8 @@ export function MemoriesView({
   const [activeUrl, setActiveUrl] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadMsg, setDownloadMsg] = useState<string | null>(null);
   const [dragY, setDragY] = useState(0);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -111,14 +113,62 @@ export function MemoriesView({
     }
   };
 
-  const handleDownload = () => {
-    if (!activeUrl || !activeItem) return;
+  const handleDownload = async () => {
+    if (!activeUrl || !activeItem || downloading) return;
+    setDownloading(true);
+    setDownloadMsg(null);
     const extMatch = activeItem.media_path.split('?')[0].match(/\.([a-z0-9]+)$/i);
     const ext = extMatch ? extMatch[1].toLowerCase() : activeItem.media_type === 'video' ? 'webm' : 'jpg';
-    const a = document.createElement('a');
-    a.href = activeUrl;
-    a.download = `duosnap-memory-${activeItem.id.slice(0, 6)}.${ext}`;
-    a.click();
+    const filename = `duosnap-memory-${activeItem.id.slice(0, 6)}.${ext}`;
+
+    try {
+      const res = await fetch(activeUrl);
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+
+      const isNativeCapacitor =
+        typeof window !== 'undefined' &&
+        Boolean((window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.());
+
+      // Inside Android Capacitor APK, try native Share sheet first so user can save directly to Gallery/Files
+      if (isNativeCapacitor && typeof File !== 'undefined' && typeof navigator.share === 'function') {
+        const file = new File([blob], filename, {
+          type: blob.type || (activeItem.media_type === 'video' ? 'video/mp4' : 'image/jpeg'),
+        });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({ files: [file], title: filename });
+            setDownloadMsg('Ready to save!');
+            window.setTimeout(() => setDownloadMsg(null), 1800);
+            return;
+          } catch (shareErr) {
+            // User cancelled share sheet — don't treat as download error
+            if (shareErr instanceof DOMException && shareErr.name === 'AbortError') {
+              return;
+            }
+          }
+        }
+      }
+
+      // Same-origin blob URL forces a true device download (browsers ignore `download` on cross-origin URLs)
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+      setDownloadMsg('Saved to Downloads');
+      window.setTimeout(() => setDownloadMsg(null), 1800);
+    } catch (err) {
+      setDownloadMsg(err instanceof Error ? err.message : 'Download failed');
+      window.setTimeout(() => setDownloadMsg(null), 2600);
+    } finally {
+      setDownloading(false);
+    }
   };
 
   return (
@@ -281,13 +331,25 @@ export function MemoriesView({
               <button
                 type="button"
                 onClick={handleDownload}
-                className="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-white"
+                disabled={downloading || !activeUrl}
+                className="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition disabled:opacity-50"
                 title="Download"
+                aria-label="Download memory"
               >
-                <Download className="w-5 h-5" />
+                {downloading ? (
+                  <div className="w-4 h-4 border-2 border-[#FFFC00] border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <Download className="w-5 h-5" />
+                )}
               </button>
             </div>
           </div>
+
+          {downloadMsg && (
+            <div className="absolute top-[calc(var(--safe-top)+66px)] left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-zinc-900/95 border border-[#FFFC00]/50 text-[#FFFC00] text-xs font-extrabold shadow-xl animate-pop-in pointer-events-none">
+              {downloadMsg}
+            </div>
+          )}
 
           <div
             className="relative flex-1 flex items-center justify-center touch-pan-y"
