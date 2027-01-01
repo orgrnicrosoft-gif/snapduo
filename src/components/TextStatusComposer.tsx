@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { Profile } from '../types';
 import { MAX_CAPTION_LENGTH, SNAP_TIMERS, STATUS_BACKGROUNDS } from '../lib/constants';
-import { hasClickableUrl } from '../lib/media';
+import { hasClickableUrl, validateMediaFileSize } from '../lib/media';
 import {
   DraggableSticker,
   StickerPickerDrawer,
@@ -34,6 +34,7 @@ interface TextStatusComposerProps {
   partner: Profile | null;
   defaultTarget?: 'snap' | 'story';
   onClose: () => void;
+  onAttachMedia?: (file: File, caption: string) => void;
   onSendSnap: (blob: Blob, timer: number, caption: string) => Promise<void>;
   onPostStory: (blob: Blob, caption: string) => Promise<void>;
 }
@@ -42,10 +43,12 @@ export function TextStatusComposer({
   partner,
   defaultTarget = 'story',
   onClose,
+  onAttachMedia,
   onSendSnap,
   onPostStory,
 }: TextStatusComposerProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const gifInputRef = useRef<HTMLInputElement | null>(null);
   const [text, setText] = useState('');
   const [bgIndex, setBgIndex] = useState(0);
   const [fontIndex, setFontIndex] = useState(0);
@@ -136,6 +139,33 @@ export function TextStatusComposer({
     });
   };
 
+  const handleMediaFile = (file: File | null | undefined) => {
+    if (!file || !onAttachMedia) return;
+    const sizeErr = validateMediaFileSize(file);
+    if (sizeErr) {
+      showToast(sizeErr);
+      return;
+    }
+    onAttachMedia(file, text);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onAttachMedia) return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          handleMediaFile(file);
+          return;
+        }
+      }
+    }
+  };
+
   const handleAction = async (kind: 'send' | 'story') => {
     const trimmed = text.trim();
     if (!trimmed) {
@@ -181,6 +211,17 @@ export function TextStatusComposer({
         </button>
 
         <div className="flex items-center gap-2">
+          {onAttachMedia && (
+            <button
+              type="button"
+              onClick={() => gifInputRef.current?.click()}
+              className="h-10 px-2.5 rounded-full bg-black/35 border border-[#FFFC00]/50 backdrop-blur-md flex items-center justify-center text-[#FFFC00] text-[11px] font-black tracking-wider active:scale-90 transition"
+              aria-label="Upload GIF"
+              title="Upload GIF"
+            >
+              GIF
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setFontIndex((i) => (i + 1) % FONT_STYLES.length)}
@@ -251,6 +292,7 @@ export function TextStatusComposer({
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value.slice(0, MAX_CAPTION_LENGTH))}
+          onPaste={handlePaste}
           maxLength={MAX_CAPTION_LENGTH}
           placeholder="Type a status or paste a link..."
           autoFocus
@@ -324,6 +366,17 @@ export function TextStatusComposer({
           {toast}
         </div>
       )}
+
+      <input
+        ref={gifInputRef}
+        type="file"
+        accept="image/gif,image/webp,.gif"
+        className="hidden"
+        onChange={(e) => {
+          handleMediaFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
 
       {/* Bottom Action Bar */}
       <div className="shrink-0 bg-black/30 backdrop-blur-md px-4 pt-3 pb-[calc(var(--safe-bottom)+14px)] flex items-center justify-between gap-2.5 border-t border-white/15 z-20">

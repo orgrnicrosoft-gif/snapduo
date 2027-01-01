@@ -84,6 +84,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<TabKey>('camera');
   const [draft, setDraft] = useState<CapturedDraft | null>(null);
+  const [draftCaption, setDraftCaption] = useState('');
   const [storyMode, setStoryMode] = useState(false);
   const [textStatusTarget, setTextStatusTarget] = useState<'snap' | 'story' | null>(null);
   const [viewingQueue, setViewingQueue] = useState<{ msgs: Message[]; index: number; isReplay: boolean } | null>(null);
@@ -391,7 +392,28 @@ export default function App() {
   const discardDraft = () => {
     if (draft?.previewUrl) URL.revokeObjectURL(draft.previewUrl);
     setDraft(null);
+    setDraftCaption('');
     setStoryMode(false);
+  };
+
+  const handleAttachGifOrMedia = (file: File, caption: string) => {
+    const sizeErr = validateMediaFileSize(file);
+    if (sizeErr) {
+      showToast(sizeErr);
+      return;
+    }
+    if (draft?.previewUrl) URL.revokeObjectURL(draft.previewUrl);
+    const isVideo = file.type.startsWith('video/');
+    setStoryMode((prev) => prev || textStatusTarget === 'story');
+    setTextStatusTarget(null);
+    setDraftCaption(caption);
+    setDraft({
+      mediaType: isVideo ? 'video' : 'photo',
+      blob: file,
+      previewUrl: URL.createObjectURL(file),
+      duration: isVideo ? 8 : undefined,
+      source: 'gallery',
+    });
   };
 
   // ============================================================
@@ -802,6 +824,8 @@ export default function App() {
               draft={draft}
               partner={partner}
               defaultTarget={storyMode ? 'story' : 'snap'}
+              initialCaption={draftCaption}
+              onReplaceDraft={handleAttachGifOrMedia}
               onDiscard={discardDraft}
               onSendSnap={handleSendSnap}
               onPostStory={handlePostStory}
@@ -815,6 +839,7 @@ export default function App() {
             partner={partner}
             defaultTarget={textStatusTarget}
             onClose={() => setTextStatusTarget(null)}
+            onAttachMedia={handleAttachGifOrMedia}
             onSendSnap={handleSendSnap}
             onPostStory={handlePostStory}
           />
