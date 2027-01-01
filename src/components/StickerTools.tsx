@@ -3,13 +3,51 @@ import { Plus, Search, Trash2, X } from 'lucide-react';
 import { PILL_STICKERS } from '../lib/constants';
 import { generateId, triggerHaptic, validateMediaFileSize } from '../lib/media';
 
+const KLIPY_API_KEY = (import.meta.env.VITE_KLIPY_API_KEY as string | undefined)?.trim() || '';
 const GIPHY_API_KEY = (import.meta.env.VITE_GIPHY_API_KEY as string | undefined)?.trim() || '';
+const GIF_PROVIDER: 'klipy' | 'giphy' | null = KLIPY_API_KEY
+  ? 'klipy'
+  : GIPHY_API_KEY
+  ? 'giphy'
+  : null;
 
-interface GiphyGifItem {
+interface GifSearchItem {
   id: string;
   title: string;
   previewUrl: string;
   fullUrl: string;
+}
+
+interface KlipyMediaVariant {
+  url?: string;
+}
+
+interface KlipyApiResponse {
+  result?: boolean;
+  data?:
+    | {
+        data?: Array<{
+          id?: string | number;
+          title?: string;
+          file?: {
+            xs?: { gif?: KlipyMediaVariant; webp?: KlipyMediaVariant };
+            sm?: { gif?: KlipyMediaVariant; webp?: KlipyMediaVariant };
+            md?: { gif?: KlipyMediaVariant; webp?: KlipyMediaVariant };
+            hd?: { gif?: KlipyMediaVariant; webp?: KlipyMediaVariant };
+          };
+        }>;
+      }
+    | Array<{
+        id?: string | number;
+        title?: string;
+        file?: {
+          xs?: { gif?: KlipyMediaVariant; webp?: KlipyMediaVariant };
+          sm?: { gif?: KlipyMediaVariant; webp?: KlipyMediaVariant };
+          md?: { gif?: KlipyMediaVariant; webp?: KlipyMediaVariant };
+          hd?: { gif?: KlipyMediaVariant; webp?: KlipyMediaVariant };
+        };
+      }>;
+  message?: string;
 }
 
 interface GiphyApiResponse {
@@ -27,7 +65,7 @@ interface GiphyApiResponse {
   meta?: { status?: number; msg?: string };
 }
 
-let cachedTrendingGifs: GiphyGifItem[] | null = null;
+let cachedTrendingGifs: GifSearchItem[] | null = null;
 
 export interface StickerItem {
   id: string;
@@ -482,12 +520,12 @@ export function StickerPickerDrawer({
 }: StickerPickerDrawerProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const gifSearchRef = useRef<HTMLInputElement | null>(null);
-  const canSearchGifs = Boolean(onPickGif && GIPHY_API_KEY);
+  const showGifsTab = Boolean(onPickGif);
   const [tab, setTab] = useState<'emoji' | 'gifs' | 'pills'>('emoji');
   const [emojiText, setEmojiText] = useState('');
   const [recent, setRecent] = useState<string[]>(() => loadRecentStickers());
   const [gifQuery, setGifQuery] = useState('');
-  const [gifs, setGifs] = useState<GiphyGifItem[]>(() => cachedTrendingGifs || []);
+  const [gifs, setGifs] = useState<GifSearchItem[]>(() => cachedTrendingGifs || []);
   const [gifLoading, setGifLoading] = useState(false);
   const [gifPickingId, setGifPickingId] = useState<string | null>(null);
   const [gifError, setGifError] = useState<string | null>(null);
@@ -504,7 +542,11 @@ export function StickerPickerDrawer({
   }, [tab]);
 
   useEffect(() => {
-    if (tab !== 'gifs' || !canSearchGifs) return;
+    if (tab !== 'gifs' || !showGifsTab) return;
+    if (!GIF_PROVIDER) {
+      setGifError('GIF API key missing. Add VITE_KLIPY_API_KEY in GitHub Secrets and re-run deploy.');
+      return;
+    }
     const q = gifQuery.trim();
     if (!q && cachedTrendingGifs && cachedTrendingGifs.length > 0) {
       setGifs(cachedTrendingGifs);
@@ -517,34 +559,74 @@ export function StickerPickerDrawer({
       setGifLoading(true);
       setGifError(null);
       try {
-        const endpoint = q
-          ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(GIPHY_API_KEY)}&q=${encodeURIComponent(q)}&limit=18&rating=pg-13`
-          : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(GIPHY_API_KEY)}&limit=18&rating=pg-13`;
-        const res = await fetch(endpoint);
-        const json = (await res.json()) as GiphyApiResponse;
-        if (cancelled) return;
-        if (!res.ok) {
-          if (res.status === 429) throw new Error('GIPHY rate limit reached. Try again in a minute.');
-          if (res.status === 401 || res.status === 403) throw new Error('Invalid GIPHY API key.');
-          throw new Error(json.meta?.msg || `GIPHY error (${res.status})`);
+        let items: GifSearchItem[] = [];
+
+        if (GIF_PROVIDER === 'klipy') {
+          const endpoint = q
+            ? `https://api.klipy.com/api/v1/${encodeURIComponent(KLIPY_API_KEY)}/gifs/search?q=${encodeURIComponent(q)}&per_page=18`
+            : `https://api.klipy.com/api/v1/${encodeURIComponent(KLIPY_API_KEY)}/gifs/trending?per_page=18`;
+          const res = await fetch(endpoint);
+          const json = (await res.json()) as KlipyApiResponse;
+          if (cancelled) return;
+          if (!res.ok || json.result === false) {
+            if (res.status === 429) throw new Error('KLIPY rate limit reached. Try again in a minute.');
+            if (res.status === 401 || res.status === 403) throw new Error('Invalid KLIPY API key.');
+            throw new Error(json.message || `KLIPY error (${res.status})`);
+          }
+          const rawArr = Array.isArray(json.data)
+            ? json.data
+            : Array.isArray(json.data?.data)
+            ? json.data.data
+            : [];
+          items = rawArr
+            .map((g) => {
+              const previewUrl =
+                g.file?.sm?.gif?.url ||
+                g.file?.xs?.gif?.url ||
+                g.file?.sm?.webp?.url ||
+                g.file?.md?.gif?.url ||
+                '';
+              const fullUrl =
+                g.file?.md?.gif?.url ||
+                g.file?.hd?.gif?.url ||
+                g.file?.sm?.gif?.url ||
+                previewUrl;
+              return g.id !== undefined && previewUrl && fullUrl
+                ? { id: String(g.id), title: g.title || 'GIF', previewUrl, fullUrl }
+                : null;
+            })
+            .filter((x): x is GifSearchItem => Boolean(x));
+        } else {
+          const endpoint = q
+            ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(GIPHY_API_KEY)}&q=${encodeURIComponent(q)}&limit=18&rating=pg-13`
+            : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(GIPHY_API_KEY)}&limit=18&rating=pg-13`;
+          const res = await fetch(endpoint);
+          const json = (await res.json()) as GiphyApiResponse;
+          if (cancelled) return;
+          if (!res.ok) {
+            if (res.status === 429) throw new Error('GIPHY rate limit reached. Try again in a minute.');
+            if (res.status === 401 || res.status === 403) throw new Error('Invalid GIPHY API key.');
+            throw new Error(json.meta?.msg || `GIPHY error (${res.status})`);
+          }
+          items = (json.data || [])
+            .map((g) => {
+              const previewUrl =
+                g.images?.fixed_width_small?.url ||
+                g.images?.fixed_height_small?.url ||
+                g.images?.fixed_width?.url ||
+                '';
+              const fullUrl =
+                g.images?.downsized?.url ||
+                g.images?.fixed_width?.url ||
+                g.images?.original?.url ||
+                previewUrl;
+              return g.id && previewUrl && fullUrl
+                ? { id: g.id, title: g.title || 'GIF', previewUrl, fullUrl }
+                : null;
+            })
+            .filter((x): x is GifSearchItem => Boolean(x));
         }
-        const items: GiphyGifItem[] = (json.data || [])
-          .map((g) => {
-            const previewUrl =
-              g.images?.fixed_width_small?.url ||
-              g.images?.fixed_height_small?.url ||
-              g.images?.fixed_width?.url ||
-              '';
-            const fullUrl =
-              g.images?.downsized?.url ||
-              g.images?.fixed_width?.url ||
-              g.images?.original?.url ||
-              previewUrl;
-            return g.id && previewUrl && fullUrl
-              ? { id: g.id, title: g.title || 'GIF', previewUrl, fullUrl }
-              : null;
-          })
-          .filter((x): x is GiphyGifItem => Boolean(x));
+
         if (!q) cachedTrendingGifs = items;
         setGifs(items);
       } catch (err) {
@@ -560,9 +642,9 @@ export function StickerPickerDrawer({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [tab, gifQuery, canSearchGifs]);
+  }, [tab, gifQuery, showGifsTab]);
 
-  const selectGiphyGif = async (item: GiphyGifItem) => {
+  const selectGif = async (item: GifSearchItem) => {
     if (!onPickGif || gifPickingId) return;
     setGifPickingId(item.id);
     setGifError(null);
@@ -572,7 +654,7 @@ export function StickerPickerDrawer({
       const blob = await res.blob();
       const sizeErr = validateMediaFileSize(blob);
       if (sizeErr) throw new Error(sizeErr);
-      const file = new File([blob], `giphy-${item.id}.gif`, { type: 'image/gif' });
+      const file = new File([blob], `${GIF_PROVIDER || 'gif'}-${item.id}.gif`, { type: 'image/gif' });
       triggerHaptic(8);
       onPickGif(file);
     } catch (err) {
@@ -618,7 +700,7 @@ export function StickerPickerDrawer({
           >
             Emoji
           </button>
-          {canSearchGifs && (
+          {showGifsTab && (
             <button
               type="button"
               onClick={() => setTab('gifs')}
@@ -651,7 +733,7 @@ export function StickerPickerDrawer({
         </button>
       </div>
 
-      {tab === 'gifs' && canSearchGifs ? (
+      {tab === 'gifs' && showGifsTab ? (
         <div className="space-y-2.5">
           <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-700 focus-within:border-[#FFFC00] rounded-2xl px-3 py-2">
             <Search className="w-4 h-4 text-zinc-400 shrink-0" />
@@ -660,7 +742,7 @@ export function StickerPickerDrawer({
               type="text"
               value={gifQuery}
               onChange={(e) => setGifQuery(e.target.value)}
-              placeholder="Search GIPHY GIFs..."
+              placeholder={GIF_PROVIDER === 'klipy' ? 'Search KLIPY GIFs...' : 'Search GIFs...'}
               className="w-full bg-transparent text-xs text-white placeholder:text-zinc-500 outline-none"
             />
             {gifQuery && (
@@ -694,7 +776,7 @@ export function StickerPickerDrawer({
                   key={g.id}
                   type="button"
                   disabled={gifPickingId !== null}
-                  onClick={() => selectGiphyGif(g)}
+                  onClick={() => selectGif(g)}
                   className="relative aspect-square rounded-xl overflow-hidden bg-zinc-900 active:scale-95 transition disabled:opacity-60"
                   title={g.title}
                 >
@@ -715,7 +797,7 @@ export function StickerPickerDrawer({
           )}
 
           <p className="text-[9px] font-bold tracking-wider uppercase text-zinc-500 text-right px-1">
-            Powered by GIPHY
+            {GIF_PROVIDER === 'giphy' ? 'Powered by GIPHY' : 'Powered by KLIPY'}
           </p>
         </div>
       ) : tab === 'emoji' || mode === 'caption-emoji' ? (
