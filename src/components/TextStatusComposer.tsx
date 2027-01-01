@@ -15,9 +15,11 @@ import { hasClickableUrl } from '../lib/media';
 import {
   DraggableSticker,
   StickerPickerDrawer,
+  StickerTrashZone,
   createEmojiSticker,
   createPillSticker,
   drawStickersOnCanvas,
+  useStageStickerPinch,
   type StickerItem,
 } from './StickerTools';
 
@@ -48,12 +50,37 @@ export function TextStatusComposer({
   const [bgIndex, setBgIndex] = useState(0);
   const [fontIndex, setFontIndex] = useState(0);
   const [stickers, setStickers] = useState<StickerItem[]>([]);
-  const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
+  const [activeStickerId, setActiveStickerId] = useState<string | null>(null);
+  const [showDeleteId, setShowDeleteId] = useState<string | null>(null);
+  const [dragTrashState, setDragTrashState] = useState<{ dragging: boolean; overTrash: boolean }>({
+    dragging: false,
+    overTrash: false,
+  });
   const [showStickers, setShowStickers] = useState(false);
   const [timer, setTimer] = useState(7);
   const [showTimers, setShowTimers] = useState(false);
   const [busy, setBusy] = useState<'send' | 'story' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const updateSticker = (id: string, patch: Partial<StickerItem>) => {
+    setStickers((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  };
+
+  const removeSticker = (id: string) => {
+    setStickers((prev) => prev.filter((it) => it.id !== id));
+    setActiveStickerId((cur) => (cur === id ? null : cur));
+    setShowDeleteId((cur) => (cur === id ? null : cur));
+    setDragTrashState({ dragging: false, overTrash: false });
+  };
+
+  const pinch = useStageStickerPinch(
+    stageRef,
+    stickers,
+    activeStickerId,
+    true,
+    updateSticker,
+    setActiveStickerId
+  );
 
   const bg = STATUS_BACKGROUNDS[bgIndex];
   const fontStyle = FONT_STYLES[fontIndex];
@@ -135,7 +162,11 @@ export function TextStatusComposer({
     <div
       ref={stageRef}
       style={{ background: bg.css }}
-      onPointerDown={() => setSelectedStickerId(null)}
+      onPointerDown={() => setShowDeleteId(null)}
+      onTouchStart={pinch.onStageTouchStart}
+      onTouchMove={pinch.onStageTouchMove}
+      onTouchEnd={pinch.onStageTouchEnd}
+      onTouchCancel={pinch.onStageTouchEnd}
       className="absolute inset-0 z-45 flex flex-col overflow-hidden transition-[background] duration-300"
     >
       {/* Top Toolbar */}
@@ -195,18 +226,25 @@ export function TextStatusComposer({
         <DraggableSticker
           key={s.id}
           sticker={s}
-          selected={selectedStickerId === s.id}
+          showDelete={showDeleteId === s.id}
           stageRef={stageRef}
-          onSelect={() => setSelectedStickerId(s.id)}
-          onChange={(patch) =>
-            setStickers((prev) => prev.map((it) => (it.id === s.id ? { ...it, ...patch } : it)))
-          }
-          onRemove={() => {
-            setStickers((prev) => prev.filter((it) => it.id !== s.id));
-            setSelectedStickerId(null);
+          onTapToggle={() => {
+            setActiveStickerId(s.id);
+            setShowDeleteId((cur) => (cur === s.id ? null : s.id));
           }}
+          onDragStateChange={(dragging, overTrash) => {
+            if (dragging) {
+              setActiveStickerId(s.id);
+              setShowDeleteId(null);
+            }
+            setDragTrashState({ dragging, overTrash });
+          }}
+          onChange={(patch) => updateSticker(s.id, patch)}
+          onRemove={() => removeSticker(s.id)}
         />
       ))}
+
+      <StickerTrashZone visible={dragTrashState.dragging} active={dragTrashState.overTrash} />
 
       {/* Main Centered Status Text Editor */}
       <div className="relative flex-1 flex flex-col items-center justify-center px-6 z-10">
@@ -266,13 +304,15 @@ export function TextStatusComposer({
           onPickEmoji={(emoji) => {
             const st = createEmojiSticker(emoji);
             setStickers((prev) => [...prev, st]);
-            setSelectedStickerId(st.id);
+            setActiveStickerId(st.id);
+            setShowDeleteId(null);
             setShowStickers(false);
           }}
           onPickPill={(label, pillBg, pillColor) => {
             const st = createPillSticker(label, pillBg, pillColor);
             setStickers((prev) => [...prev, st]);
-            setSelectedStickerId(st.id);
+            setActiveStickerId(st.id);
+            setShowDeleteId(null);
             setShowStickers(false);
           }}
           onClose={() => setShowStickers(false)}

@@ -20,9 +20,11 @@ import { hasClickableUrl, isGifMedia } from '../lib/media';
 import {
   DraggableSticker,
   StickerPickerDrawer,
+  StickerTrashZone,
   createEmojiSticker,
   createPillSticker,
   drawStickersOnCanvas,
+  useStageStickerPinch,
   type StickerItem,
 } from './StickerTools';
 
@@ -60,7 +62,12 @@ export function SnapEditor({
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [currentStroke, setCurrentStroke] = useState<Stroke | null>(null);
   const [stickers, setStickers] = useState<StickerItem[]>([]);
-  const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
+  const [activeStickerId, setActiveStickerId] = useState<string | null>(null);
+  const [showDeleteId, setShowDeleteId] = useState<string | null>(null);
+  const [dragTrashState, setDragTrashState] = useState<{ dragging: boolean; overTrash: boolean }>({
+    dragging: false,
+    overTrash: false,
+  });
   const [caption, setCaption] = useState('');
   const [muted, setMuted] = useState(true);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -84,8 +91,28 @@ export function SnapEditor({
     };
   };
 
+  const updateSticker = (id: string, patch: Partial<StickerItem>) => {
+    setStickers((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  };
+
+  const removeSticker = (id: string) => {
+    setStickers((prev) => prev.filter((it) => it.id !== id));
+    setActiveStickerId((cur) => (cur === id ? null : cur));
+    setShowDeleteId((cur) => (cur === id ? null : cur));
+    setDragTrashState({ dragging: false, overTrash: false });
+  };
+
+  const pinch = useStageStickerPinch(
+    stageRef,
+    stickers,
+    activeStickerId,
+    canBakeCanvas && tool !== 'draw',
+    updateSticker,
+    setActiveStickerId
+  );
+
   const handlePointerDown = (e: React.PointerEvent) => {
-    setSelectedStickerId(null);
+    setShowDeleteId(null);
     if (tool !== 'draw' || !canBakeCanvas) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getRelPoint(e.clientX, e.clientY);
@@ -112,7 +139,9 @@ export function SnapEditor({
   const clearEdits = () => {
     setStrokes([]);
     setStickers([]);
-    setSelectedStickerId(null);
+    setActiveStickerId(null);
+    setShowDeleteId(null);
+    setDragTrashState({ dragging: false, overTrash: false });
     setCaption('');
     setTool('none');
     showToast('Edits cleared');
@@ -216,6 +245,10 @@ export function SnapEditor({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onTouchStart={pinch.onStageTouchStart}
+          onTouchMove={pinch.onStageTouchMove}
+          onTouchEnd={pinch.onStageTouchEnd}
+          onTouchCancel={pinch.onStageTouchEnd}
         >
           {draft.mediaType === 'video' ? (
             <video
@@ -268,26 +301,34 @@ export function SnapEditor({
             </svg>
           )}
 
-          {/* Draggable stickers (static photos only) */}
+          {/* Draggable / pinch-zoom / rotate stickers (static photos only) */}
           {canBakeCanvas &&
             stickers.map((s) => (
               <DraggableSticker
                 key={s.id}
                 sticker={s}
-                selected={selectedStickerId === s.id}
+                showDelete={showDeleteId === s.id}
                 stageRef={stageRef}
-                onSelect={() => setSelectedStickerId(s.id)}
-                onChange={(patch) =>
-                  setStickers((prev) =>
-                    prev.map((it) => (it.id === s.id ? { ...it, ...patch } : it))
-                  )
-                }
-                onRemove={() => {
-                  setStickers((prev) => prev.filter((it) => it.id !== s.id));
-                  setSelectedStickerId(null);
+                onTapToggle={() => {
+                  setActiveStickerId(s.id);
+                  setShowDeleteId((cur) => (cur === s.id ? null : s.id));
                 }}
+                onDragStateChange={(dragging, overTrash) => {
+                  if (dragging) {
+                    setActiveStickerId(s.id);
+                    setShowDeleteId(null);
+                  }
+                  setDragTrashState({ dragging, overTrash });
+                }}
+                onChange={(patch) => updateSticker(s.id, patch)}
+                onRemove={() => removeSticker(s.id)}
               />
             ))}
+
+          {/* Drag-to-trash zone while moving a sticker */}
+          {canBakeCanvas && (
+            <StickerTrashZone visible={dragTrashState.dragging} active={dragTrashState.overTrash} />
+          )}
         </div>
 
         {/* GIF badge */}
@@ -410,7 +451,8 @@ export function SnapEditor({
               if (canBakeCanvas) {
                 const st = createEmojiSticker(emoji);
                 setStickers((prev) => [...prev, st]);
-                setSelectedStickerId(st.id);
+                setActiveStickerId(st.id);
+                setShowDeleteId(null);
                 setTool('none');
               } else {
                 setCaption((prev) => (prev + emoji).slice(0, MAX_CAPTION_LENGTH));
@@ -421,7 +463,8 @@ export function SnapEditor({
                 ? (label, bg, color) => {
                     const st = createPillSticker(label, bg, color);
                     setStickers((prev) => [...prev, st]);
-                    setSelectedStickerId(st.id);
+                    setActiveStickerId(st.id);
+                    setShowDeleteId(null);
                     setTool('none');
                   }
                 : undefined
