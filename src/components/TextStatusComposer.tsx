@@ -48,7 +48,6 @@ export function TextStatusComposer({
   onPostStory,
 }: TextStatusComposerProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const gifInputRef = useRef<HTMLInputElement | null>(null);
   const [text, setText] = useState('');
   const [bgIndex, setBgIndex] = useState(0);
   const [fontIndex, setFontIndex] = useState(0);
@@ -211,17 +210,6 @@ export function TextStatusComposer({
         </button>
 
         <div className="flex items-center gap-2">
-          {onAttachMedia && (
-            <button
-              type="button"
-              onClick={() => gifInputRef.current?.click()}
-              className="h-10 px-2.5 rounded-full bg-black/35 border border-[#FFFC00]/50 backdrop-blur-md flex items-center justify-center text-[#FFFC00] text-[11px] font-black tracking-wider active:scale-90 transition"
-              aria-label="Upload GIF"
-              title="Upload GIF"
-            >
-              GIF
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setFontIndex((i) => (i + 1) % FONT_STYLES.length)}
@@ -366,17 +354,6 @@ export function TextStatusComposer({
           {toast}
         </div>
       )}
-
-      <input
-        ref={gifInputRef}
-        type="file"
-        accept="image/gif,image/webp,.gif"
-        className="hidden"
-        onChange={(e) => {
-          handleMediaFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
 
       {/* Bottom Action Bar */}
       <div className="shrink-0 bg-black/30 backdrop-blur-md px-4 pt-3 pb-[calc(var(--safe-bottom)+14px)] flex items-center justify-between gap-2.5 border-t border-white/15 z-20">

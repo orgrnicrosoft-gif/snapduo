@@ -57,7 +57,6 @@ export function SnapEditor({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const captionInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const gifInputRef = useRef<HTMLInputElement | null>(null);
 
   const isGif = isGifMedia(draft.blob);
   const canBakeCanvas = draft.mediaType === 'photo' && !isGif;
@@ -584,18 +583,6 @@ export function SnapEditor({
             maxLength={MAX_CAPTION_LENGTH}
             className="flex-1 bg-transparent text-white text-sm leading-snug placeholder:text-zinc-500 outline-none resize-none max-h-[120px] overflow-y-auto no-scrollbar py-1"
           />
-          {onReplaceDraft && (
-            <button
-              type="button"
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => gifInputRef.current?.click()}
-              className="px-2 py-1 rounded-lg bg-zinc-800 border border-[#FFFC00]/45 text-[#FFFC00] text-[10px] font-black tracking-wider shrink-0 active:scale-90 transition mb-0.5"
-              aria-label="Upload GIF"
-              title="Upload GIF directly"
-            >
-              GIF
-            </button>
-          )}
           {caption && (
             <button
               type="button"
@@ -631,16 +618,6 @@ export function SnapEditor({
             </span>
           </div>
         )}
-        <input
-          ref={gifInputRef}
-          type="file"
-          accept="image/gif,image/webp,.gif"
-          className="hidden"
-          onChange={(e) => {
-            handleGifFile(e.target.files?.[0]);
-            e.target.value = '';
-          }}
-        />
       </div>
 
       {/* Bottom Action Bar */}

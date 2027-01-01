@@ -396,25 +396,53 @@ export default function App() {
     setStoryMode(false);
   };
 
-  const handleAttachGifOrMedia = (file: File, caption: string) => {
+  const handleAttachGifOrMedia = useCallback((file: File, caption: string) => {
     const sizeErr = validateMediaFileSize(file);
     if (sizeErr) {
       showToast(sizeErr);
       return;
     }
-    if (draft?.previewUrl) URL.revokeObjectURL(draft.previewUrl);
     const isVideo = file.type.startsWith('video/');
+    setDraft((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return {
+        mediaType: isVideo ? 'video' : 'photo',
+        blob: file,
+        previewUrl: URL.createObjectURL(file),
+        duration: isVideo ? 8 : undefined,
+        source: 'gallery',
+      };
+    });
     setStoryMode((prev) => prev || textStatusTarget === 'story');
     setTextStatusTarget(null);
     setDraftCaption(caption);
-    setDraft({
-      mediaType: isVideo ? 'video' : 'photo',
-      blob: file,
-      previewUrl: URL.createObjectURL(file),
-      duration: isVideo ? 8 : undefined,
-      source: 'gallery',
-    });
-  };
+  }, [showToast, textStatusTarget]);
+
+  // Receive GIFs/images inserted directly from Google Keyboard (Gboard) inside the Android APK
+  useEffect(() => {
+    const onKeyboardMedia = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ base64?: string; mimeType?: string; name?: string }>).detail;
+      if (!detail?.base64) return;
+      try {
+        const mime = detail.mimeType || 'image/gif';
+        const bin = atob(detail.base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        const file = new File([bytes], detail.name || 'keyboard.gif', { type: mime });
+        const activeEl = document.activeElement;
+        const currentCaption =
+          activeEl instanceof HTMLTextAreaElement ? activeEl.value : draftCaption;
+        handleAttachGifOrMedia(file, currentCaption);
+        showToast('GIF attached!');
+      } catch {
+        showToast('Could not read GIF from keyboard');
+      }
+    };
+    window.addEventListener('duosnap:keyboard-media', onKeyboardMedia);
+    return () => window.removeEventListener('duosnap:keyboard-media', onKeyboardMedia);
+  }, [draftCaption, handleAttachGifOrMedia, showToast]);
 
   // ============================================================
   // HANDLERS
