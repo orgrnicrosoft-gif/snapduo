@@ -345,6 +345,14 @@ export function TextStatusComposer({
             setShowDeleteId(null);
             setShowStickers(false);
           }}
+          onPickGif={
+            onAttachMedia
+              ? (file) => {
+                  handleMediaFile(file);
+                  setShowStickers(false);
+                }
+              : undefined
+          }
           onClose={() => setShowStickers(false)}
         />
       )}

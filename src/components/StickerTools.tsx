@@ -1,7 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { Plus, Search, Trash2, X } from 'lucide-react';
 import { PILL_STICKERS } from '../lib/constants';
-import { generateId, triggerHaptic } from '../lib/media';
+import { generateId, triggerHaptic, validateMediaFileSize } from '../lib/media';
+
+const GIPHY_API_KEY = (import.meta.env.VITE_GIPHY_API_KEY as string | undefined)?.trim() || '';
+
+interface GiphyGifItem {
+  id: string;
+  title: string;
+  previewUrl: string;
+  fullUrl: string;
+}
+
+interface GiphyApiResponse {
+  data?: Array<{
+    id?: string;
+    title?: string;
+    images?: {
+      fixed_width_small?: { url?: string };
+      fixed_height_small?: { url?: string };
+      fixed_width?: { url?: string };
+      downsized?: { url?: string };
+      original?: { url?: string };
+    };
+  }>;
+  meta?: { status?: number; msg?: string };
+}
+
+let cachedTrendingGifs: GiphyGifItem[] | null = null;
 
 export interface StickerItem {
   id: string;
@@ -443,6 +469,7 @@ interface StickerPickerDrawerProps {
   mode: 'canvas' | 'caption-emoji';
   onPickEmoji: (emoji: string) => void;
   onPickPill?: (label: string, bg: string, color: string) => void;
+  onPickGif?: (file: File) => void;
   onClose: () => void;
 }
 
@@ -450,19 +477,110 @@ export function StickerPickerDrawer({
   mode,
   onPickEmoji,
   onPickPill,
+  onPickGif,
   onClose,
 }: StickerPickerDrawerProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [tab, setTab] = useState<'emoji' | 'pills'>('emoji');
+  const gifSearchRef = useRef<HTMLInputElement | null>(null);
+  const canSearchGifs = Boolean(onPickGif && GIPHY_API_KEY);
+  const [tab, setTab] = useState<'emoji' | 'gifs' | 'pills'>('emoji');
   const [emojiText, setEmojiText] = useState('');
   const [recent, setRecent] = useState<string[]>(() => loadRecentStickers());
+  const [gifQuery, setGifQuery] = useState('');
+  const [gifs, setGifs] = useState<GiphyGifItem[]>(() => cachedTrendingGifs || []);
+  const [gifLoading, setGifLoading] = useState(false);
+  const [gifPickingId, setGifPickingId] = useState<string | null>(null);
+  const [gifError, setGifError] = useState<string | null>(null);
 
   useEffect(() => {
     if (tab === 'emoji') {
       const t = window.setTimeout(() => inputRef.current?.focus(), 60);
       return () => window.clearTimeout(t);
     }
+    if (tab === 'gifs') {
+      const t = window.setTimeout(() => gifSearchRef.current?.focus(), 60);
+      return () => window.clearTimeout(t);
+    }
   }, [tab]);
+
+  useEffect(() => {
+    if (tab !== 'gifs' || !canSearchGifs) return;
+    const q = gifQuery.trim();
+    if (!q && cachedTrendingGifs && cachedTrendingGifs.length > 0) {
+      setGifs(cachedTrendingGifs);
+      setGifError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setGifLoading(true);
+      setGifError(null);
+      try {
+        const endpoint = q
+          ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(GIPHY_API_KEY)}&q=${encodeURIComponent(q)}&limit=18&rating=pg-13`
+          : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(GIPHY_API_KEY)}&limit=18&rating=pg-13`;
+        const res = await fetch(endpoint);
+        const json = (await res.json()) as GiphyApiResponse;
+        if (cancelled) return;
+        if (!res.ok) {
+          if (res.status === 429) throw new Error('GIPHY rate limit reached. Try again in a minute.');
+          if (res.status === 401 || res.status === 403) throw new Error('Invalid GIPHY API key.');
+          throw new Error(json.meta?.msg || `GIPHY error (${res.status})`);
+        }
+        const items: GiphyGifItem[] = (json.data || [])
+          .map((g) => {
+            const previewUrl =
+              g.images?.fixed_width_small?.url ||
+              g.images?.fixed_height_small?.url ||
+              g.images?.fixed_width?.url ||
+              '';
+            const fullUrl =
+              g.images?.downsized?.url ||
+              g.images?.fixed_width?.url ||
+              g.images?.original?.url ||
+              previewUrl;
+            return g.id && previewUrl && fullUrl
+              ? { id: g.id, title: g.title || 'GIF', previewUrl, fullUrl }
+              : null;
+          })
+          .filter((x): x is GiphyGifItem => Boolean(x));
+        if (!q) cachedTrendingGifs = items;
+        setGifs(items);
+      } catch (err) {
+        if (!cancelled) {
+          setGifError(err instanceof Error ? err.message : 'Could not load GIFs');
+        }
+      } finally {
+        if (!cancelled) setGifLoading(false);
+      }
+    }, q ? 400 : 0);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, gifQuery, canSearchGifs]);
+
+  const selectGiphyGif = async (item: GiphyGifItem) => {
+    if (!onPickGif || gifPickingId) return;
+    setGifPickingId(item.id);
+    setGifError(null);
+    try {
+      const res = await fetch(item.fullUrl);
+      if (!res.ok) throw new Error(`Could not download GIF (${res.status})`);
+      const blob = await res.blob();
+      const sizeErr = validateMediaFileSize(blob);
+      if (sizeErr) throw new Error(sizeErr);
+      const file = new File([blob], `giphy-${item.id}.gif`, { type: 'image/gif' });
+      triggerHaptic(8);
+      onPickGif(file);
+    } catch (err) {
+      setGifError(err instanceof Error ? err.message : 'Could not attach GIF');
+    } finally {
+      setGifPickingId(null);
+    }
+  };
 
   const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const nowDate = new Date().toLocaleDateString([], { month: 'short', day: 'numeric' });
@@ -498,8 +616,19 @@ export function StickerPickerDrawer({
               tab === 'emoji' ? 'bg-[#FFFC00] text-black' : 'bg-zinc-900 text-zinc-300'
             }`}
           >
-            Emoji Keyboard
+            Emoji
           </button>
+          {canSearchGifs && (
+            <button
+              type="button"
+              onClick={() => setTab('gifs')}
+              className={`px-3 py-1 rounded-full text-xs font-extrabold transition ${
+                tab === 'gifs' ? 'bg-[#FFFC00] text-black' : 'bg-zinc-900 text-zinc-300'
+              }`}
+            >
+              GIFs
+            </button>
+          )}
           {mode === 'canvas' && onPickPill && (
             <button
               type="button"
@@ -522,7 +651,74 @@ export function StickerPickerDrawer({
         </button>
       </div>
 
-      {tab === 'emoji' || mode === 'caption-emoji' ? (
+      {tab === 'gifs' && canSearchGifs ? (
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-700 focus-within:border-[#FFFC00] rounded-2xl px-3 py-2">
+            <Search className="w-4 h-4 text-zinc-400 shrink-0" />
+            <input
+              ref={gifSearchRef}
+              type="text"
+              value={gifQuery}
+              onChange={(e) => setGifQuery(e.target.value)}
+              placeholder="Search GIPHY GIFs..."
+              className="w-full bg-transparent text-xs text-white placeholder:text-zinc-500 outline-none"
+            />
+            {gifQuery && (
+              <button
+                type="button"
+                onClick={() => setGifQuery('')}
+                className="text-zinc-500 hover:text-white"
+                aria-label="Clear GIF search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {gifError && (
+            <p className="text-[11px] font-bold text-red-400 px-1">{gifError}</p>
+          )}
+
+          {gifLoading ? (
+            <div className="h-44 flex items-center justify-center">
+              <div className="w-6 h-6 border-2 border-[#FFFC00] border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : gifs.length === 0 ? (
+            <div className="h-32 flex items-center justify-center text-xs text-zinc-400">
+              {gifError ? 'Unable to load GIFs' : 'No GIFs found'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-1.5 max-h-48 overflow-y-auto no-scrollbar">
+              {gifs.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  disabled={gifPickingId !== null}
+                  onClick={() => selectGiphyGif(g)}
+                  className="relative aspect-square rounded-xl overflow-hidden bg-zinc-900 active:scale-95 transition disabled:opacity-60"
+                  title={g.title}
+                >
+                  <img
+                    src={g.previewUrl}
+                    alt={g.title}
+                    loading="lazy"
+                    className="w-full h-full object-cover"
+                  />
+                  {gifPickingId === g.id && (
+                    <div className="absolute inset-0 bg-black/60 flex items-center justify-center">
+                      <div className="w-5 h-5 border-2 border-[#FFFC00] border-t-transparent rounded-full animate-spin" />
+                    </div>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <p className="text-[9px] font-bold tracking-wider uppercase text-zinc-500 text-right px-1">
+            Powered by GIPHY
+          </p>
+        </div>
+      ) : tab === 'emoji' || mode === 'caption-emoji' ? (
         <div className="space-y-3">
           <form
             onSubmit={(e) => {

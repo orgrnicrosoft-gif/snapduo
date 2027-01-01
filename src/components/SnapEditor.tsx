@@ -500,6 +500,14 @@ export function SnapEditor({
                   }
                 : undefined
             }
+            onPickGif={
+              onReplaceDraft
+                ? (file) => {
+                    handleGifFile(file);
+                    setTool('none');
+                  }
+                : undefined
+            }
             onClose={() => setTool('none')}
           />
         )}
