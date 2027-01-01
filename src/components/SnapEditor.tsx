@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import {
-  Bookmark,
   Clock,
   GripHorizontal,
   Pencil,
@@ -29,7 +28,6 @@ interface SnapEditorProps {
   onDiscard: () => void;
   onSendSnap: (blob: Blob, timer: number, caption: string) => Promise<void>;
   onPostStory: (blob: Blob, caption: string) => Promise<void>;
-  onSaveMemory: (blob: Blob, caption: string) => Promise<void>;
 }
 
 export function SnapEditor({
@@ -39,7 +37,6 @@ export function SnapEditor({
   onDiscard,
   onSendSnap,
   onPostStory,
-  onSaveMemory,
 }: SnapEditorProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -56,7 +53,7 @@ export function SnapEditor({
   const [mediaAspect, setMediaAspect] = useState<number>(draft.source === 'gallery' ? 1 : 9 / 16);
   const [timer, setTimer] = useState(5);
   const [showTimers, setShowTimers] = useState(false);
-  const [busy, setBusy] = useState<'send' | 'story' | 'save' | null>(null);
+  const [busy, setBusy] = useState<'send' | 'story' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -208,17 +205,14 @@ export function SnapEditor({
     });
   };
 
-  const handleAction = async (kind: 'send' | 'story' | 'save') => {
+  const handleAction = async (kind: 'send' | 'story') => {
     setBusy(kind);
     try {
       const blob = await bakeFinalBlob();
       if (kind === 'send') {
         await onSendSnap(blob, timer, caption.trim());
-      } else if (kind === 'story') {
-        await onPostStory(blob, caption.trim());
       } else {
-        await onSaveMemory(blob, caption.trim());
-        showToast('Saved to Memories!');
+        await onPostStory(blob, caption.trim());
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Action failed');
@@ -513,16 +507,6 @@ export function SnapEditor({
 
       {/* Bottom Action Bar */}
       <div className="shrink-0 bg-zinc-950 px-4 pt-3 pb-[calc(var(--safe-bottom)+14px)] flex items-center justify-between gap-2.5 border-t border-white/10">
-        <button
-          type="button"
-          onClick={() => handleAction('save')}
-          disabled={busy !== null}
-          className="flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl bg-zinc-900 text-white active:scale-95 transition disabled:opacity-50"
-        >
-          <Bookmark className="w-5 h-5" />
-          <span className="text-[10px] font-bold">{busy === 'save' ? 'Saving' : 'Save'}</span>
-        </button>
-
         {defaultTarget === 'story' ? (
           <>
             <button

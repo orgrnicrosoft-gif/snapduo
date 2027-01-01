@@ -7,7 +7,7 @@ import type {
   Story,
   StreakState,
 } from '../types';
-import { generateId } from './media';
+import { buildMemoryKey, findMatchingMemory, generateId, hashBlobShort } from './media';
 import {
   getLocalSessionUserId,
   loadLocalState,
@@ -566,15 +566,21 @@ export async function updateMyProfile(userId: string, patch: Partial<Profile>): 
 // ============================================================
 // MEDIA STORAGE
 // ============================================================
-export async function uploadMedia(blob: Blob, folder: string, ext: string): Promise<string> {
+export async function uploadMedia(
+  blob: Blob,
+  folder: string,
+  ext: string,
+  opts?: { key?: string; upsert?: boolean }
+): Promise<string> {
   if (isSqliteMode) {
-    return sqliteUploadMedia(blob, folder, ext);
+    return sqliteUploadMedia(blob, folder, ext, opts?.key);
   }
-  const path = `${folder}/${generateId()}.${ext}`;
+  const safeKey = opts?.key ? opts.key.replace(/[^a-z0-9_-]/gi, '').slice(0, 120) : '';
+  const path = `${folder}/${safeKey || generateId()}.${ext}`;
   if (isCloudConfigured && supabase) {
     const { error } = await supabase.storage.from(BUCKET).upload(path, blob, {
       contentType: blob.type || undefined,
-      upsert: false,
+      upsert: Boolean(opts?.upsert),
     });
     if (error) throw error;
     return path;
@@ -958,55 +964,98 @@ export async function fetchMemories(ownerId: string): Promise<MemoryItem[]> {
     .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
 }
 
+export interface SaveMemoryResult {
+  memory: MemoryItem;
+  duplicate: boolean;
+}
+
+// Serialize memory saves per owner to prevent concurrent double-save races
+const memorySaveLocks = new Map<string, Promise<unknown>>();
+
+function withMemorySaveLock<T>(ownerId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = memorySaveLocks.get(ownerId) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  memorySaveLocks.set(
+    ownerId,
+    next.finally(() => {
+      if (memorySaveLocks.get(ownerId) === next) {
+        memorySaveLocks.delete(ownerId);
+      }
+    })
+  );
+  return next;
+}
+
 export async function saveMemory(
   ownerId: string,
   mediaType: 'photo' | 'video',
   blob: Blob,
   caption?: string,
-  myEyesOnly = false
-): Promise<MemoryItem> {
-  const ext = blobExt(blob, mediaType);
-  const mediaPath = await uploadMedia(blob, 'memories', ext);
-
-  if (isSqliteMode) {
-    return sqliteSaveMemory({
-      media_type: mediaType,
-      media_path: mediaPath,
-      caption: caption || null,
-      my_eyes_only: myEyesOnly,
+  myEyesOnly = false,
+  sourceMessageId?: string | null
+): Promise<SaveMemoryResult> {
+  return withMemorySaveLock(ownerId, async () => {
+    const hash = await hashBlobShort(blob);
+    const existing = await fetchMemories(ownerId);
+    const matched = findMatchingMemory(existing, ownerId, {
+      messageId: sourceMessageId,
+      hash,
     });
-  }
+    if (matched) {
+      return { memory: matched, duplicate: true };
+    }
 
-  if (isCloudConfigured && supabase) {
-    const { data, error } = await supabase
-      .from('memories')
-      .insert({
-        owner_id: ownerId,
+    const key = buildMemoryKey(ownerId, hash, sourceMessageId);
+    const ext = blobExt(blob, mediaType);
+    const mediaPath = await uploadMedia(blob, 'memories', ext, { key, upsert: true });
+
+    if (isSqliteMode) {
+      return sqliteSaveMemory({
         media_type: mediaType,
         media_path: mediaPath,
         caption: caption || null,
-        favorite: false,
         my_eyes_only: myEyesOnly,
-      })
-      .select()
-      .single();
-    if (error) throw error;
-    return data as MemoryItem;
-  }
-  const state = loadLocalState();
-  const item: MemoryItem = {
-    id: generateId(),
-    owner_id: ownerId,
-    media_type: mediaType,
-    media_path: mediaPath,
-    caption: caption || null,
-    favorite: false,
-    my_eyes_only: myEyesOnly,
-    created_at: new Date().toISOString(),
-  };
-  state.memories.unshift(item);
-  saveLocalState(state);
-  return item;
+      });
+    }
+
+    if (isCloudConfigured && supabase) {
+      const { data, error } = await supabase
+        .from('memories')
+        .insert({
+          owner_id: ownerId,
+          media_type: mediaType,
+          media_path: mediaPath,
+          caption: caption || null,
+          favorite: false,
+          my_eyes_only: myEyesOnly,
+        })
+        .select()
+        .single();
+      if (error) throw error;
+      return { memory: data as MemoryItem, duplicate: false };
+    }
+    const state = loadLocalState();
+    const localMatch = findMatchingMemory(state.memories, ownerId, {
+      messageId: sourceMessageId,
+      hash,
+    });
+    if (localMatch) {
+      return { memory: localMatch, duplicate: true };
+    }
+    const item: MemoryItem = {
+      id: generateId(),
+      owner_id: ownerId,
+      media_type: mediaType,
+      media_path: mediaPath,
+      caption: caption || null,
+      favorite: false,
+      my_eyes_only: myEyesOnly,
+      created_at: new Date().toISOString(),
+    };
+    state.memories.unshift(item);
+    saveLocalState(state);
+    return { memory: item, duplicate: false };
+  });
 }
 
 export async function updateMemory(id: string, patch: Partial<MemoryItem>): Promise<void> {
@@ -1014,7 +1063,8 @@ export async function updateMemory(id: string, patch: Partial<MemoryItem>): Prom
     return sqliteUpdateMemory(id, patch);
   }
   if (isCloudConfigured && supabase) {
-    await supabase.from('memories').update(patch).eq('id', id);
+    const { error } = await supabase.from('memories').update(patch).eq('id', id);
+    if (error) throw error;
     return;
   }
   const state = loadLocalState();
@@ -1029,10 +1079,16 @@ export async function deleteMemory(item: MemoryItem): Promise<void> {
   if (isSqliteMode) {
     return sqliteDeleteMemory(item.id);
   }
-  await removeMedia(item.media_path);
   if (isCloudConfigured && supabase) {
-    await supabase.from('memories').delete().eq('id', item.id);
+    const { error } = await supabase.from('memories').delete().eq('id', item.id);
+    if (error) throw error;
+    if (item.media_path && item.media_path.startsWith('memories/')) {
+      await removeMedia(item.media_path);
+    }
     return;
+  }
+  if (item.media_path && item.media_path.startsWith('memories/')) {
+    await removeMedia(item.media_path);
   }
   const state = loadLocalState();
   state.memories = state.memories.filter((m) => m.id !== item.id);

@@ -37,7 +37,7 @@ import {
   HEARTBEAT_INTERVAL_MS,
   TAB_SESSION_ID,
 } from './lib/sessionLock';
-import { distanceKm, playUiSound } from './lib/media';
+import { distanceKm, findMatchingMemory, playUiSound } from './lib/media';
 import { isCloudConfigured, isSqliteMode } from './lib/supabase';
 import { PhoneShell } from './components/PhoneShell';
 import { AuthScreen } from './components/AuthScreen';
@@ -457,7 +457,7 @@ export default function App() {
   const handleSendSnap = async (blob: Blob, timer: number, caption: string) => {
     if (!me || !partner || !draft) return;
     const isVideo = draft.mediaType === 'video';
-    await sendMessage({
+    const created = await sendMessage({
       senderId: me.id,
       receiverId: partner.id,
       kind: isVideo ? 'snap_video' : 'snap_photo',
@@ -468,30 +468,24 @@ export default function App() {
       caption: caption || null,
       saved: true,
     });
-    // Automatically save a permanent copy to sender's Memories vault
-    await saveMemory(me.id, draft.mediaType, blob, caption, false).catch(() => {});
+    // Automatically save a permanent copy to sender's Memories vault (deduplicated)
+    const saved = await saveMemory(me.id, draft.mediaType, blob, caption, false, created.id).catch(() => null);
     playUiSound('send', me.sound_enabled);
     discardDraft();
     setActiveTab('chat');
     await refreshAll(me.id);
-    showToast(`Snap sent & saved to Memories!`);
+    showToast(saved && !saved.duplicate ? 'Snap sent & saved to Memories!' : 'Snap sent!');
   };
 
   const handlePostStory = async (blob: Blob, caption: string) => {
     if (!me || !draft) return;
     await postStory(me.id, draft.mediaType, blob, caption, draft.mediaType === 'video' ? draft.duration || 8 : 5);
-    await saveMemory(me.id, draft.mediaType, blob, caption, false).catch(() => {});
+    const saved = await saveMemory(me.id, draft.mediaType, blob, caption, false).catch(() => null);
     playUiSound('send', me.sound_enabled);
     discardDraft();
     setActiveTab('stories');
     await refreshAll(me.id);
-    showToast('Added to Story & saved to Memories!');
-  };
-
-  const handleSaveMemory = async (blob: Blob, caption: string) => {
-    if (!me || !draft) return;
-    await saveMemory(me.id, draft.mediaType, blob, caption, false);
-    await refreshAll(me.id);
+    showToast(saved && !saved.duplicate ? 'Added to Story & saved to Memories!' : 'Added to Story!');
   };
 
   const handleGallerySnapFromChat = (file: File) => {
@@ -562,16 +556,36 @@ export default function App() {
   };
 
   const handleSaveReceivedSnap = async (msg: Message) => {
-    if (!me || !msg.media_path) return;
+    if (!me || !msg.media_path) return null;
     const url = await resolveMediaUrl(msg.media_path);
-    if (!url) return;
-    const res = await fetch(url);
-    const blob = await res.blob();
-    const mediaType = msg.kind === 'snap_video' ? 'video' : 'photo';
-    await saveMemory(me.id, mediaType, blob, msg.caption || undefined, false);
-    await updateMessage(msg.id, { saved: true });
-    await refreshAll(me.id);
-    showToast('Saved to Memories!');
+    if (!url) return null;
+    try {
+      const res = await fetch(url);
+      const blob = await res.blob();
+      const mediaType = msg.kind === 'snap_video' ? 'video' : 'photo';
+      const result = await saveMemory(me.id, mediaType, blob, msg.caption || undefined, false, msg.id);
+      if (!msg.saved) {
+        await updateMessage(msg.id, { saved: true });
+      }
+      await refreshAll(me.id);
+      showToast(result.duplicate ? 'Already saved in Memories' : 'Saved to Memories!');
+      return result;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save to Memories');
+      return null;
+    }
+  };
+
+  const handleRemoveSnapFromMemories = async (item: MemoryItem) => {
+    if (!me) return;
+    try {
+      await deleteMemory(item);
+      await refreshAll(me.id);
+      showToast('Removed from Memories');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove from Memories');
+      throw err;
+    }
   };
 
   const handleScreenshotAlert = async (msg: Message) => {
@@ -745,8 +759,14 @@ export default function App() {
               await refreshAll(me.id);
             }}
             onDeleteMemory={async (item) => {
-              await deleteMemory(item);
-              await refreshAll(me.id);
+              try {
+                await deleteMemory(item);
+                await refreshAll(me.id);
+                showToast('Removed from Memories');
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Could not remove from Memories');
+                throw err;
+              }
             }}
             onResendAsSnap={handleResendMemoryAsSnap}
             onRepostStory={handleRepostMemoryStory}
@@ -764,7 +784,6 @@ export default function App() {
               onDiscard={discardDraft}
               onSendSnap={handleSendSnap}
               onPostStory={handlePostStory}
-              onSaveMemory={handleSaveMemory}
             />
           </div>
         )}
@@ -781,10 +800,14 @@ export default function App() {
             soundEnabled={me.sound_enabled}
             queueIndex={viewingQueue.index}
             queueTotal={viewingQueue.msgs.length}
+            savedMemory={findMatchingMemory(memories, me.id, {
+              messageId: viewingQueue.msgs[viewingQueue.index].id,
+            })}
             onPrev={handlePrevSnap}
             onNext={handleAdvanceSnap}
             onClose={handleCloseSnap}
             onSaveToMemories={handleSaveReceivedSnap}
+            onRemoveFromMemories={handleRemoveSnapFromMemories}
             onScreenshotAlert={handleScreenshotAlert}
             onSnapBack={() => {
               handleCloseSnap(true);

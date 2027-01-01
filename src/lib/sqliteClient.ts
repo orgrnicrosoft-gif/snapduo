@@ -147,8 +147,14 @@ export async function sqliteUpdateProfile(patch: Partial<Profile>): Promise<Prof
   return data.profile;
 }
 
-export async function sqliteUploadMedia(blob: Blob, folder: string, ext: string): Promise<string> {
+export async function sqliteUploadMedia(
+  blob: Blob,
+  folder: string,
+  ext: string,
+  key?: string
+): Promise<string> {
   const params = new URLSearchParams({ folder, ext });
+  if (key) params.set('key', key);
   const data = await apiRequest<{ path: string }>(`/api/media/upload?${params.toString()}`, {
     method: 'POST',
     headers: { 'Content-Type': blob.type || 'application/octet-stream' },
@@ -251,12 +257,12 @@ export async function sqliteSaveMemory(payload: {
   media_path: string;
   caption?: string | null;
   my_eyes_only: boolean;
-}): Promise<MemoryItem> {
-  const data = await apiRequest<{ memory: MemoryItem }>('/api/memories', {
+}): Promise<{ memory: MemoryItem; duplicate: boolean }> {
+  const data = await apiRequest<{ memory: MemoryItem; duplicate?: boolean }>('/api/memories', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  return data.memory;
+  return { memory: data.memory, duplicate: Boolean(data.duplicate) };
 }
 
 export async function sqliteUpdateMemory(id: string, patch: Partial<MemoryItem>): Promise<void> {

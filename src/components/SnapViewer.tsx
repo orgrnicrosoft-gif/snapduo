@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bookmark, Camera, Check, CheckCheck, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
-import type { Message, Profile } from '../types';
+import type { MemoryItem, Message, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
 import { formatClock, formatTimeShort, playUiSound, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
@@ -14,10 +14,12 @@ interface SnapViewerProps {
   soundEnabled: boolean;
   queueIndex?: number;
   queueTotal?: number;
+  savedMemory?: MemoryItem | null;
   onPrev?: () => void;
   onNext: () => void;
   onClose: (finished: boolean) => void;
-  onSaveToMemories?: (msg: Message) => Promise<void>;
+  onSaveToMemories?: (msg: Message) => Promise<{ memory: MemoryItem; duplicate: boolean } | null>;
+  onRemoveFromMemories?: (memory: MemoryItem, msg: Message) => Promise<void>;
   onScreenshotAlert: (msg: Message) => void;
   onSnapBack?: () => void;
 }
@@ -31,10 +33,12 @@ export function SnapViewer({
   soundEnabled,
   queueIndex = 0,
   queueTotal = 1,
+  savedMemory = null,
   onPrev,
   onNext,
   onClose,
   onSaveToMemories,
+  onRemoveFromMemories,
   onScreenshotAlert,
   onSnapBack,
 }: SnapViewerProps) {
@@ -43,8 +47,8 @@ export function SnapViewer({
   const [paused, setPaused] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [screenshotNotice, setScreenshotNotice] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [savedNow, setSavedNow] = useState(false);
+  const [busyMemory, setBusyMemory] = useState(false);
+  const [localMemory, setLocalMemory] = useState<MemoryItem | null | undefined>(undefined);
   const [muted, setMuted] = useState(false);
   const [dragY, setDragY] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -55,6 +59,11 @@ export function SnapViewer({
   const noticeTimerRef = useRef<number | null>(null);
   const isVideo = message.kind === 'snap_video';
   const totalSec = message.snap_timer === 0 ? 0 : message.snap_timer || (isVideo ? message.media_duration || 10 : 5);
+  const currentMemory = localMemory !== undefined ? localMemory : (savedMemory ?? null);
+
+  useEffect(() => {
+    setLocalMemory(undefined);
+  }, [message.id, savedMemory?.id]);
 
   useEffect(() => {
     let alive = true;
@@ -267,31 +276,39 @@ export function SnapViewer({
                 {muted ? <VolumeX className="w-4 h-4 text-zinc-300" /> : <Volume2 className="w-4 h-4 text-[#FFFC00]" />}
               </button>
             )}
-            {onSaveToMemories && url && (
+            {url && (currentMemory ? Boolean(onRemoveFromMemories) : Boolean(onSaveToMemories)) && (
               <button
                 type="button"
-                disabled={saving || savedNow}
+                disabled={busyMemory}
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
                 onClick={async (e) => {
                   e.stopPropagation();
-                  setSaving(true);
+                  if (busyMemory) return;
+                  setBusyMemory(true);
                   try {
-                    await onSaveToMemories(message);
-                    setSavedNow(true);
+                    if (currentMemory && onRemoveFromMemories) {
+                      await onRemoveFromMemories(currentMemory, message);
+                      setLocalMemory(null);
+                    } else if (onSaveToMemories) {
+                      const result = await onSaveToMemories(message);
+                      if (result?.memory) {
+                        setLocalMemory(result.memory);
+                      }
+                    }
                   } finally {
-                    setSaving(false);
+                    setBusyMemory(false);
                   }
                 }}
-                className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition"
-                aria-label="Save to Memories"
-                title="Save to Memories"
+                className={`w-9 h-9 rounded-full flex items-center justify-center text-white active:scale-90 transition disabled:opacity-60 ${
+                  currentMemory ? 'bg-[#FFFC00]/20 border border-[#FFFC00]/60' : 'bg-black/50'
+                }`}
+                aria-label={currentMemory ? 'Remove from Memories' : 'Save to Memories'}
+                title={currentMemory ? 'Saved in Memories — tap to remove' : 'Save to Memories'}
               >
-                {savedNow ? (
-                  <Check className="w-4 h-4 text-emerald-400" />
-                ) : (
-                  <Bookmark className="w-4 h-4 text-[#FFFC00]" />
-                )}
+                <Bookmark
+                  className={`w-4 h-4 text-[#FFFC00] ${currentMemory ? 'fill-[#FFFC00]' : ''}`}
+                />
               </button>
             )}
             {totalSec > 0 && (

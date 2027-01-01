@@ -62,6 +62,7 @@ export function MemoriesView({
   const [activeItem, setActiveItem] = useState<MemoryItem | null>(null);
   const [activeUrl, setActiveUrl] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [dragY, setDragY] = useState(0);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -347,17 +348,34 @@ export function MemoriesView({
 
           <div className="shrink-0 bg-zinc-950 px-4 pt-3 pb-[calc(var(--safe-bottom)+14px)] flex items-center justify-between gap-2 border-t border-white/10">
             {confirmDelete ? (
-              <button
-                type="button"
-                onClick={async () => {
-                  setConfirmDelete(false);
-                  await onDeleteMemory(activeItem);
-                  setActiveItem(null);
-                }}
-                className="px-3 py-2.5 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1 active:scale-95 transition"
-              >
-                Confirm?
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    if (deleting) return;
+                    setDeleting(true);
+                    try {
+                      await onDeleteMemory(activeItem);
+                      setConfirmDelete(false);
+                      setActiveItem(null);
+                    } finally {
+                      setDeleting(false);
+                    }
+                  }}
+                  className="px-3 py-2.5 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1 active:scale-95 transition disabled:opacity-50"
+                >
+                  {deleting ? 'Removing...' : 'Confirm?'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-2.5 py-2.5 rounded-xl bg-zinc-900 text-zinc-300 text-xs font-bold active:scale-95 transition disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
             ) : (
               <button
                 type="button"

@@ -190,6 +190,84 @@ export function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export function sanitizeSlug(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+export async function hashBlobShort(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 24);
+  }
+  // Fallback FNV-1a (64-bit split as two 32-bit hashes) for non-HTTPS local testing
+  const bytes = new Uint8Array(buf);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  const step = Math.max(1, Math.floor(bytes.length / 65536));
+  for (let i = 0; i < bytes.length; i += step) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= b ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  h1 ^= bytes.length;
+  h2 ^= bytes.length >>> 1;
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}${bytes.length.toString(16).padStart(8, '0')}`.slice(0, 24);
+}
+
+export function buildMemoryKey(
+  ownerId: string,
+  hash: string,
+  sourceMessageId?: string | null
+): string {
+  const ownerSlug = sanitizeSlug(ownerId).slice(0, 32) || 'user';
+  const hashSlug = sanitizeSlug(hash).slice(0, 24);
+  const msgSlug = sourceMessageId ? sanitizeSlug(sourceMessageId).slice(0, 36) : '';
+  return msgSlug
+    ? `u-${ownerSlug}_msg-${msgSlug}_h-${hashSlug}`
+    : `u-${ownerSlug}_h-${hashSlug}`;
+}
+
+export function parseMemoryKey(mediaPath: string): {
+  ownerSlug: string | null;
+  msgSlug: string | null;
+  hash: string | null;
+} {
+  const file = mediaPath.split('/').pop() || '';
+  const base = file.replace(/\.[^.]+$/, '');
+  const ownerMatch = base.match(/(?:^|_)u-([a-z0-9]+)/i);
+  const msgMatch = base.match(/(?:^|_)msg-([a-z0-9]+)/i);
+  const hashMatch = base.match(/(?:^|_)h-([a-z0-9]+)/i);
+  return {
+    ownerSlug: ownerMatch ? ownerMatch[1].toLowerCase() : null,
+    msgSlug: msgMatch ? msgMatch[1].toLowerCase() : null,
+    hash: hashMatch ? hashMatch[1].toLowerCase() : null,
+  };
+}
+
+export function findMatchingMemory<T extends { owner_id: string; media_path: string }>(
+  memories: T[],
+  ownerId: string,
+  opts: { messageId?: string | null; hash?: string | null }
+): T | null {
+  const targetMsg = opts.messageId ? sanitizeSlug(opts.messageId) : '';
+  const targetHash = opts.hash ? sanitizeSlug(opts.hash) : '';
+  if (!targetMsg && !targetHash) return null;
+
+  for (const item of memories) {
+    if (item.owner_id !== ownerId) continue;
+    const parsed = parseMemoryKey(item.media_path);
+    if (targetMsg && parsed.msgSlug && parsed.msgSlug === targetMsg) return item;
+    if (targetHash && parsed.hash && parsed.hash === targetHash) return item;
+  }
+  return null;
+}
+
 export function triggerHaptic(pattern: number | number[] = 12): void {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {

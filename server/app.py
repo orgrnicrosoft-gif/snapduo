@@ -495,6 +495,17 @@ def compute_next_streak(prev: dict, sender_id: str, partner_id: str | None) -> d
     }
 
 
+def extract_memory_tokens(media_path: str) -> tuple[str | None, str | None]:
+    name = media_path.rsplit("/", 1)[-1]
+    base = name.rsplit(".", 1)[0]
+    msg_m = re.search(r"(?:^|_)msg-([a-z0-9]+)", base, re.IGNORECASE)
+    hash_m = re.search(r"(?:^|_)h-([a-z0-9]+)", base, re.IGNORECASE)
+    return (
+        msg_m.group(1).lower() if msg_m else None,
+        hash_m.group(1).lower() if hash_m else None,
+    )
+
+
 def safe_media_file(rel_path: str) -> Path | None:
     rel = unquote(rel_path).lstrip("/")
     if not rel or ".." in rel.split("/"):
@@ -1133,7 +1144,9 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
             return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid file size"})
 
         raw = self.rfile.read(length)
-        rel_path = f"{folder}/{uuid.uuid4()}.{ext}"
+        raw_key = (query.get("key") or [""])[0]
+        safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", raw_key)[:120]
+        rel_path = f"{folder}/{safe_key or uuid.uuid4()}.{ext}"
         target = UPLOAD_DIR / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
@@ -1338,9 +1351,24 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
         caption = body.get("caption")
         my_eyes_only = 1 if body.get("my_eyes_only") else 0
         ts = now_iso()
+        new_msg_tok, new_hash_tok = extract_memory_tokens(media_path)
         with db_lock:
             conn = get_conn()
             try:
+                existing_rows = conn.execute(
+                    "SELECT * FROM memories WHERE owner_id = ?",
+                    (user["id"],),
+                ).fetchall()
+                for row in existing_rows:
+                    row_path = str(row["media_path"] or "")
+                    if media_path and row_path == media_path:
+                        return self.send_json(HTTPStatus.OK, {"memory": row_to_memory(row), "duplicate": True})
+                    ex_msg_tok, ex_hash_tok = extract_memory_tokens(row_path)
+                    if new_msg_tok and ex_msg_tok and new_msg_tok == ex_msg_tok:
+                        return self.send_json(HTTPStatus.OK, {"memory": row_to_memory(row), "duplicate": True})
+                    if new_hash_tok and ex_hash_tok and new_hash_tok == ex_hash_tok:
+                        return self.send_json(HTTPStatus.OK, {"memory": row_to_memory(row), "duplicate": True})
+
                 conn.execute(
                     """
                     INSERT INTO memories (id, owner_id, media_type, media_path, caption, favorite, my_eyes_only, created_at)
@@ -1352,7 +1380,7 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
                 conn.commit()
             finally:
                 conn.close()
-        return self.send_json(HTTPStatus.CREATED, {"memory": created})
+        return self.send_json(HTTPStatus.CREATED, {"memory": created, "duplicate": False})
 
     def _handle_update_memory(self, user: dict, mem_id: str, body: dict) -> None:
         allowed = {"caption", "favorite", "my_eyes_only"}
