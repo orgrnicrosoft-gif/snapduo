@@ -722,7 +722,6 @@ export default function App() {
             partnerOnline={partnerOnline}
             active={activeTab === 'chat'}
             messages={messages}
-            streak={streak}
             onSendGallerySnap={handleGallerySnapFromChat}
             onOpenSnap={(msg, isReplay) => setViewingQueue({ msgs: [msg], index: 0, isReplay })}
             onOpenSnapQueue={(msgs, startIndex) =>
@@ -730,8 +729,6 @@ export default function App() {
             }
             onOpenCamera={() => setActiveTab('camera')}
             onOpenProfile={() => setShowProfile(true)}
-            onStreakUpdated={() => refreshAll(me.id)}
-            onNotify={showToast}
           />
         </div>
 
@@ -739,7 +736,6 @@ export default function App() {
           <CameraView
             me={me}
             partner={partner}
-            streak={streak}
             active={activeTab === 'camera' && !draft && !textStatusTarget && !viewingQueue && !showProfile}
             storyMode={storyMode}
             onCapture={setDraft}

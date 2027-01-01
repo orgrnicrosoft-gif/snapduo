@@ -8,12 +8,10 @@ import {
   Download,
   Eye,
   EyeOff,
-  Flame,
   Lock,
   LogOut,
   Repeat,
   Smartphone,
-  Trophy,
   Volume2,
   VolumeX,
   X,
@@ -210,22 +208,17 @@ export function ProfileSheet({
             {pfpError && <p className="text-[11px] font-bold text-red-400 mt-1.5">{pfpError}</p>}
           </div>
 
-          {/* Best Friend / Streak Stats */}
-          <div className="grid grid-cols-3 gap-2">
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 text-center">
-              <Flame className="w-4 h-4 text-orange-400 fill-orange-400 mx-auto mb-1" />
-              <p className="text-lg font-black text-white">{streak?.current_streak || 0}</p>
-              <p className="text-[10px] font-semibold text-zinc-400">Streak</p>
-            </div>
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 text-center">
-              <Trophy className="w-4 h-4 text-[#FFFC00] mx-auto mb-1" />
-              <p className="text-lg font-black text-white">{streak?.longest_streak || 0}</p>
-              <p className="text-[10px] font-semibold text-zinc-400">Best Streak</p>
-            </div>
+          {/* Snap Stats */}
+          <div className="grid grid-cols-2 gap-2">
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 text-center">
               <span className="block text-sm leading-none mb-1.5">📸</span>
               <p className="text-lg font-black text-white">{streak?.total_snaps || 0}</p>
-              <p className="text-[10px] font-semibold text-zinc-400">Snaps · {memoriesCount} saved</p>
+              <p className="text-[10px] font-semibold text-zinc-400">Total Snaps</p>
+            </div>
+            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 text-center">
+              <span className="block text-sm leading-none mb-1.5">🔖</span>
+              <p className="text-lg font-black text-white">{memoriesCount}</p>
+              <p className="text-[10px] font-semibold text-zinc-400">Saved Memories</p>
             </div>
           </div>
 

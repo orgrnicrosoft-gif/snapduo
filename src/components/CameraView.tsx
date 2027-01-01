@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
-  Flame,
   ImagePlus,
   RefreshCw,
   Type,
@@ -9,14 +8,13 @@ import {
   Zap,
   ZapOff,
 } from 'lucide-react';
-import type { CapturedDraft, Profile, StreakState } from '../types';
+import type { CapturedDraft, Profile } from '../types';
 import { playUiSound, triggerHaptic, validateMediaFileSize } from '../lib/media';
 import { Avatar } from './Avatar';
 
 interface CameraViewProps {
   me: Profile;
   partner: Profile | null;
-  streak: StreakState | null;
   active: boolean;
   storyMode?: boolean;
   onCapture: (draft: CapturedDraft) => void;
@@ -58,7 +56,6 @@ interface CameraCapabilities {
 export function CameraView({
   me,
   partner,
-  streak,
   active,
   storyMode = false,
   onCapture,
@@ -508,7 +505,6 @@ export function CameraView({
     });
   };
 
-  const streakCount = streak?.current_streak || 0;
   const strokeOffset = RING_CIRC * (1 - recordProgress);
   const digitalScale = hwZoom ? 1 : zoom;
 
@@ -578,7 +574,7 @@ export function CameraView({
           <span className="text-xs font-bold text-white max-w-[78px] truncate">{me.display_name}</span>
         </button>
 
-        {/* Partner streak pill + Text Status button */}
+        {/* Text Status button + Partner shortcut */}
         <div className="flex items-center gap-2">
           {onOpenTextStatus && (
             <button
@@ -595,19 +591,17 @@ export function CameraView({
               <span className="text-[11px] font-extrabold">Aa</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={onOpenChat}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/40 backdrop-blur-md border border-white/10 active:scale-95 transition"
-          >
-            <Flame className="w-4 h-4 text-orange-400 fill-orange-400" />
-            <span className="text-xs font-extrabold text-white">{streakCount}</span>
-            {partner && (
-              <span className="text-[11px] font-medium text-white/75 max-w-[66px] truncate">
-                · {partner.display_name}
+          {partner && (
+            <button
+              type="button"
+              onClick={onOpenChat}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/40 backdrop-blur-md border border-white/10 active:scale-95 transition"
+            >
+              <span className="text-[11px] font-bold text-white/90 max-w-[80px] truncate">
+                {partner.display_name}
               </span>
-            )}
-          </button>
+            </button>
+          )}
         </div>
       </div>
 

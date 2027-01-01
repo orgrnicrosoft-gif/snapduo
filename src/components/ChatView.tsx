@@ -1,19 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   Bookmark,
   Camera,
   Check,
   CheckCheck,
-  Flame,
-  Hourglass,
   ImagePlus,
   Play,
   RotateCcw,
   Type,
 } from 'lucide-react';
-import type { Message, Profile, StreakState } from '../types';
-import { formatClock, formatTimeShort, playUiSound, triggerHaptic } from '../lib/media';
-import { restoreStreak } from '../lib/backend';
+import type { Message, Profile } from '../types';
+import { formatClock, formatTimeShort, triggerHaptic } from '../lib/media';
 import { Avatar } from './Avatar';
 
 interface ChatViewProps {
@@ -22,14 +19,11 @@ interface ChatViewProps {
   partnerOnline: boolean;
   active: boolean;
   messages: Message[];
-  streak: StreakState | null;
   onSendGallerySnap: (file: File) => void;
   onOpenSnap: (msg: Message, isReplay: boolean) => void;
   onOpenSnapQueue?: (msgs: Message[], startIndex: number) => void;
   onOpenCamera: () => void;
   onOpenProfile: () => void;
-  onStreakUpdated: () => void;
-  onNotify?: (msg: string) => void;
 }
 
 function formatDayLabel(iso: string): string {
@@ -51,24 +45,14 @@ export function ChatView({
   partnerOnline,
   active,
   messages,
-  streak,
   onSendGallerySnap,
   onOpenSnap,
   onOpenSnapQueue,
   onOpenCamera,
   onOpenProfile,
-  onStreakUpdated,
-  onNotify,
 }: ChatViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [restoring, setRestoring] = useState(false);
-  const [nowTick, setNowTick] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
 
   // Only show snaps and system alerts (no chat or calls)
   const snapFeed = messages.filter(
@@ -88,27 +72,6 @@ export function ChatView({
     return () => window.cancelAnimationFrame(id);
   }, [active, snapFeed.length]);
 
-  const handleRestoreStreak = async () => {
-    setRestoring(true);
-    try {
-      await restoreStreak();
-      playUiSound('streak', me.sound_enabled);
-      onStreakUpdated();
-      onNotify?.('Streak restored! 🔥');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not restore streak';
-      if (onNotify) onNotify(msg);
-    } finally {
-      setRestoring(false);
-    }
-  };
-
-  // Streak warning logic
-  const streakCount = streak?.current_streak || 0;
-  const deadlineMs = streak?.deadline_at ? new Date(streak.deadline_at).getTime() - nowTick : null;
-  const showHourglass = Boolean(streakCount > 0 && deadlineMs !== null && deadlineMs > 0 && deadlineMs < 4 * 3600 * 1000);
-  const streakExpired = Boolean(deadlineMs !== null && deadlineMs <= 0 && (streak?.longest_streak || 0) > 0 && streakCount === 0);
-
   return (
     <div className="flex-1 flex flex-col bg-zinc-950 overflow-hidden">
       {/* Header */}
@@ -122,13 +85,6 @@ export function ChatView({
               <h2 className="text-base font-extrabold text-white truncate">
                 {partner ? partner.display_name : 'Snaps'}
               </h2>
-              {streakCount > 0 && (
-                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-orange-500/15 border border-orange-500/30 text-[11px] font-black text-orange-400">
-                  <Flame className="w-3 h-3 fill-orange-400" />
-                  {streakCount}
-                  {showHourglass && <Hourglass className="w-3 h-3 text-amber-300 ml-0.5 animate-pulse" />}
-                </span>
-              )}
             </div>
             <p className="text-[11px] font-medium text-zinc-400 truncate">
               {partnerOnline
@@ -154,37 +110,6 @@ export function ChatView({
           </button>
         )}
       </div>
-
-      {/* Streak Restore / Hourglass Strip */}
-      {showHourglass && deadlineMs !== null && (
-        <div className="shrink-0 bg-amber-500/15 border-b border-amber-500/30 px-4 py-1.5 flex items-center justify-between text-[11px] font-bold text-amber-300">
-          <span className="flex items-center gap-1.5">
-            <Hourglass className="w-3.5 h-3.5" />
-            Streak ending in {Math.max(1, Math.ceil(deadlineMs / 3600000))}h! Send a snap!
-          </span>
-          <button
-            type="button"
-            onClick={onOpenCamera}
-            className="px-2.5 py-0.5 rounded-full bg-amber-400 text-black font-extrabold"
-          >
-            Snap
-          </button>
-        </div>
-      )}
-
-      {streakExpired && (streak?.restores_left || 0) > 0 && (
-        <div className="shrink-0 bg-orange-500/15 border-b border-orange-500/30 px-4 py-2 flex items-center justify-between text-[11px] font-bold text-orange-300">
-          <span>Your {streak?.longest_streak}-day streak broke 😢</span>
-          <button
-            type="button"
-            onClick={handleRestoreStreak}
-            disabled={restoring}
-            className="px-2.5 py-1 rounded-full bg-orange-400 text-black font-extrabold active:scale-95"
-          >
-            {restoring ? '...' : `Restore (${streak?.restores_left} left)`}
-          </button>
-        </div>
-      )}
 
       {/* Snaps Feed */}
       <div
