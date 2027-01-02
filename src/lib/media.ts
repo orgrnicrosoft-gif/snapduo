@@ -320,3 +320,392 @@ export function normalizeSafeUrl(raw: string): string | null {
     return null;
   }
 }
+
+// ============================================================
+// WEBM DURATION PATCHER (fixes MediaRecorder 0:00 duration bug)
+// ============================================================
+const EBML_ID_EBML = 0x1a45dfa3;
+const EBML_ID_SEGMENT = 0x18538067;
+const EBML_ID_SEEKHEAD = 0x114d9b74;
+const EBML_ID_SEEK_POSITION = 0x53ac;
+const EBML_ID_INFO = 0x1549a966;
+const EBML_ID_TIMECODE_SCALE = 0x2ad7b1;
+const EBML_ID_DURATION = 0x4489;
+const EBML_ID_CUES = 0x1c53bb6b;
+const EBML_ID_CLUSTER = 0x1f43b675;
+const EBML_ID_CLUSTER_TIMECODE = 0xe7;
+const EBML_ID_SIMPLE_BLOCK = 0xa3;
+const EBML_ID_BLOCK_GROUP = 0xa0;
+const EBML_ID_BLOCK = 0xa1;
+
+function readVintId(bytes: Uint8Array, pos: number): { id: number; len: number } | null {
+  if (pos >= bytes.length) return null;
+  const first = bytes[pos];
+  if (first === 0) return null;
+  let len = 1;
+  let mask = 0x80;
+  while (len <= 4 && (first & mask) === 0) {
+    mask >>= 1;
+    len++;
+  }
+  if (len > 4 || pos + len > bytes.length) return null;
+  let id = 0;
+  for (let i = 0; i < len; i++) {
+    id = id * 256 + bytes[pos + i];
+  }
+  return { id, len };
+}
+
+function readVintSize(
+  bytes: Uint8Array,
+  pos: number
+): { value: number; len: number; unknown: boolean } | null {
+  if (pos >= bytes.length) return null;
+  const first = bytes[pos];
+  if (first === 0) return null;
+  let len = 1;
+  let mask = 0x80;
+  while (len <= 8 && (first & mask) === 0) {
+    mask >>= 1;
+    len++;
+  }
+  if (len > 8 || pos + len > bytes.length) return null;
+  let value = first & (mask - 1);
+  let allOnes = value === mask - 1;
+  for (let i = 1; i < len; i++) {
+    const b = bytes[pos + i];
+    value = value * 256 + b;
+    if (b !== 0xff) allOnes = false;
+  }
+  return { value, len, unknown: allOnes };
+}
+
+function encodeVintSize(value: number, minLen = 1): Uint8Array {
+  let len = Math.max(1, minLen);
+  while (len < 8) {
+    const maxVal = Math.pow(2, 7 * len) - 2; // reserve all-1s for unknown size
+    if (value <= maxVal) break;
+    len++;
+  }
+  const out = new Uint8Array(len);
+  let rem = Math.floor(value);
+  for (let i = len - 1; i >= 0; i--) {
+    out[i] = rem % 256;
+    rem = Math.floor(rem / 256);
+  }
+  out[0] |= 1 << (8 - len);
+  return out;
+}
+
+function readUintBE(bytes: Uint8Array, pos: number, len: number): number {
+  let val = 0;
+  for (let i = 0; i < len; i++) {
+    val = val * 256 + bytes[pos + i];
+  }
+  return val;
+}
+
+function writeUintBE(bytes: Uint8Array, pos: number, len: number, value: number): boolean {
+  const maxVal = Math.pow(2, 8 * len) - 1;
+  if (value < 0 || value > maxVal) return false;
+  let rem = Math.floor(value);
+  for (let i = len - 1; i >= 0; i--) {
+    bytes[pos + i] = rem % 256;
+    rem = Math.floor(rem / 256);
+  }
+  return true;
+}
+
+function readBlockRelativeTimecode(bytes: Uint8Array, dataStart: number, dataEnd: number): number | null {
+  const trackVint = readVintSize(bytes, dataStart);
+  if (!trackVint) return null;
+  const tcPos = dataStart + trackVint.len;
+  if (tcPos + 2 > dataEnd) return null;
+  const raw = (bytes[tcPos] << 8) | bytes[tcPos + 1];
+  return raw >= 0x8000 ? raw - 0x10000 : raw;
+}
+
+function measureWebmDurationMs(
+  bytes: Uint8Array,
+  segDataStart: number,
+  segEnd: number,
+  timecodeScale: number
+): number {
+  let pos = segDataStart;
+  let maxTicks = -1;
+  let foundCluster = false;
+
+  while (pos < segEnd) {
+    const hdr = readVintId(bytes, pos);
+    if (!hdr) break;
+    const sz = readVintSize(bytes, pos + hdr.len);
+    if (!sz) break;
+    const dataStart = pos + hdr.len + sz.len;
+    const elemEnd = sz.unknown ? segEnd : Math.min(segEnd, dataStart + sz.value);
+
+    if (hdr.id === EBML_ID_CLUSTER) {
+      foundCluster = true;
+      let clusterTc = 0;
+      let cPos = dataStart;
+      while (cPos < elemEnd) {
+        const ch = readVintId(bytes, cPos);
+        if (!ch) break;
+        if (sz.unknown && ch.id === EBML_ID_CLUSTER) {
+          pos = cPos;
+          break;
+        }
+        const cs = readVintSize(bytes, cPos + ch.len);
+        if (!cs) break;
+        const cDataStart = cPos + ch.len + cs.len;
+        const cEnd = cs.unknown ? elemEnd : Math.min(elemEnd, cDataStart + cs.value);
+
+        if (ch.id === EBML_ID_CLUSTER_TIMECODE && !cs.unknown && cs.value <= 8) {
+          clusterTc = readUintBE(bytes, cDataStart, cs.value);
+          if (clusterTc > maxTicks) maxTicks = clusterTc;
+        } else if (ch.id === EBML_ID_SIMPLE_BLOCK && !cs.unknown) {
+          const rel = readBlockRelativeTimecode(bytes, cDataStart, cEnd);
+          if (rel !== null) {
+            const total = clusterTc + rel;
+            if (total > maxTicks) maxTicks = total;
+          }
+        } else if (ch.id === EBML_ID_BLOCK_GROUP && !cs.unknown) {
+          let bgPos = cDataStart;
+          while (bgPos < cEnd) {
+            const bh = readVintId(bytes, bgPos);
+            if (!bh) break;
+            const bs = readVintSize(bytes, bgPos + bh.len);
+            if (!bs || bs.unknown) break;
+            const bDataStart = bgPos + bh.len + bs.len;
+            const bEnd = Math.min(cEnd, bDataStart + bs.value);
+            if (bh.id === EBML_ID_BLOCK) {
+              const rel = readBlockRelativeTimecode(bytes, bDataStart, bEnd);
+              if (rel !== null) {
+                const total = clusterTc + rel;
+                if (total > maxTicks) maxTicks = total;
+              }
+            }
+            bgPos = bEnd;
+          }
+        }
+
+        if (cEnd <= cPos) break;
+        cPos = cEnd;
+      }
+      if (sz.unknown) {
+        if (cPos >= elemEnd) break;
+        continue;
+      }
+    }
+
+    if (sz.unknown || elemEnd <= pos) break;
+    pos = elemEnd;
+  }
+
+  if (!foundCluster || maxTicks <= 0) return 0;
+  return (maxTicks * timecodeScale) / 1_000_000 + 33;
+}
+
+/**
+ * Ensures a WebM Blob contains a valid EBML Duration header so downloaded
+ * videos report their full length instead of "0:00" in external players.
+ * Non-WebM blobs or WebMs that already have a valid duration are returned as-is.
+ */
+export async function ensureWebmDuration(blob: Blob, fallbackDurationMs?: number): Promise<Blob> {
+  try {
+    const cleanMime = (blob.type || '').split(';')[0].trim().toLowerCase();
+    if (cleanMime && !cleanMime.includes('webm') && !cleanMime.includes('octet-stream')) {
+      return blob;
+    }
+
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length < 32) return blob;
+
+    // Must start with EBML header (1A 45 DF A3)
+    const ebmlHdr = readVintId(bytes, 0);
+    if (!ebmlHdr || ebmlHdr.id !== EBML_ID_EBML) return blob;
+    const ebmlSize = readVintSize(bytes, ebmlHdr.len);
+    if (!ebmlSize || ebmlSize.unknown) return blob;
+
+    const segPos = ebmlHdr.len + ebmlSize.len + ebmlSize.value;
+    const segHdr = readVintId(bytes, segPos);
+    if (!segHdr || segHdr.id !== EBML_ID_SEGMENT) return blob;
+    const segSizePos = segPos + segHdr.len;
+    const segSize = readVintSize(bytes, segSizePos);
+    if (!segSize) return blob;
+
+    const segDataStart = segSizePos + segSize.len;
+    const segEnd = segSize.unknown ? bytes.length : Math.min(bytes.length, segDataStart + segSize.value);
+
+    // Scan top-level Segment children before Cluster for Info / SeekHead / Cues
+    let pos = segDataStart;
+    let infoStart = -1;
+    let infoSizePos = -1;
+    let infoSizeLen = 0;
+    let infoDataStart = -1;
+    let infoDataSize = 0;
+    let infoSizeUnknown = false;
+    let timecodeScale = 1_000_000;
+    let durDataPos = -1;
+    let durDataLen = 0;
+    let hasCues = false;
+    const seekPositions: Array<{ pos: number; len: number; value: number }> = [];
+
+    while (pos < segEnd) {
+      const hdr = readVintId(bytes, pos);
+      if (!hdr) break;
+      const sz = readVintSize(bytes, pos + hdr.len);
+      if (!sz) break;
+      const dataStart = pos + hdr.len + sz.len;
+      const elemEnd = sz.unknown ? segEnd : Math.min(segEnd, dataStart + sz.value);
+
+      if (hdr.id === EBML_ID_INFO) {
+        infoStart = pos;
+        infoSizePos = pos + hdr.len;
+        infoSizeLen = sz.len;
+        infoDataStart = dataStart;
+        infoDataSize = sz.value;
+        infoSizeUnknown = sz.unknown;
+
+        let iPos = dataStart;
+        while (iPos < elemEnd) {
+          const ih = readVintId(bytes, iPos);
+          if (!ih) break;
+          const is = readVintSize(bytes, iPos + ih.len);
+          if (!is || is.unknown) break;
+          const iDataStart = iPos + ih.len + is.len;
+          const iEnd = Math.min(elemEnd, iDataStart + is.value);
+          if (ih.id === EBML_ID_TIMECODE_SCALE && is.value <= 8) {
+            const scale = readUintBE(bytes, iDataStart, is.value);
+            if (scale > 0) timecodeScale = scale;
+          } else if (ih.id === EBML_ID_DURATION && (is.value === 4 || is.value === 8)) {
+            durDataPos = iDataStart;
+            durDataLen = is.value;
+          }
+          iPos = iEnd;
+        }
+      } else if (hdr.id === EBML_ID_SEEKHEAD && !sz.unknown) {
+        let sPos = dataStart;
+        while (sPos < elemEnd) {
+          const sh = readVintId(bytes, sPos);
+          if (!sh) break;
+          const ss = readVintSize(bytes, sPos + sh.len);
+          if (!ss || ss.unknown) break;
+          const sDataStart = sPos + sh.len + ss.len;
+          const sEnd = Math.min(elemEnd, sDataStart + ss.value);
+          if (sh.id === 0x4dbb) {
+            let ePos = sDataStart;
+            while (ePos < sEnd) {
+              const eh = readVintId(bytes, ePos);
+              if (!eh) break;
+              const es = readVintSize(bytes, ePos + eh.len);
+              if (!es || es.unknown) break;
+              const eDataStart = ePos + eh.len + es.len;
+              const eEnd = Math.min(sEnd, eDataStart + es.value);
+              if (eh.id === EBML_ID_SEEK_POSITION && es.value <= 8) {
+                seekPositions.push({
+                  pos: eDataStart,
+                  len: es.value,
+                  value: readUintBE(bytes, eDataStart, es.value),
+                });
+              }
+              ePos = eEnd;
+            }
+          }
+          sPos = sEnd;
+        }
+      } else if (hdr.id === EBML_ID_CUES) {
+        hasCues = true;
+      }
+
+      if (sz.unknown || elemEnd <= pos) break;
+      pos = elemEnd;
+    }
+
+    if (infoStart === -1 || infoSizeUnknown) return blob;
+
+    // Check existing Duration element if present
+    const view = new DataView(buf);
+    if (durDataPos !== -1) {
+      const existingDur =
+        durDataLen === 8 ? view.getFloat64(durDataPos, false) : view.getFloat32(durDataPos, false);
+      if (Number.isFinite(existingDur) && existingDur > 0) {
+        return blob; // Already has valid duration
+      }
+    }
+
+    const measuredMs = measureWebmDurationMs(bytes, segDataStart, segEnd, timecodeScale);
+    const finalMs = measuredMs > 0 ? measuredMs : fallbackDurationMs || 0;
+    if (!Number.isFinite(finalMs) || finalMs <= 0) return blob;
+
+    const durationTicks = (finalMs * 1_000_000) / timecodeScale;
+    const outMime = cleanMime.includes('webm') ? cleanMime : 'video/webm';
+
+    // Case 1: Duration element already exists (was 0/NaN/Infinity) — patch in place
+    if (durDataPos !== -1) {
+      const copy = new Uint8Array(buf.slice(0));
+      const copyView = new DataView(copy.buffer);
+      if (durDataLen === 8) copyView.setFloat64(durDataPos, durationTicks, false);
+      else copyView.setFloat32(durDataPos, durationTicks, false);
+      return new Blob([copy], { type: outMime });
+    }
+
+    // Case 2: No Duration element — insert 11-byte element at end of Info
+    // Skip growing Info if Cues exist so we never shift cue cluster byte offsets
+    if (hasCues) return blob;
+
+    const durElem = new Uint8Array(11);
+    durElem[0] = 0x44;
+    durElem[1] = 0x89;
+    durElem[2] = 0x88; // VINT size = 8 bytes
+    new DataView(durElem.buffer).setFloat64(3, durationTicks, false);
+
+    const newInfoDataSize = infoDataSize + durElem.length;
+    const newInfoSizeBytes = encodeVintSize(newInfoDataSize, infoSizeLen);
+    const infoDelta = durElem.length + (newInfoSizeBytes.length - infoSizeLen);
+    const infoDataEnd = infoDataStart + infoDataSize;
+
+    // Update SeekHead positions pointing after Info before rebuilding
+    const work = new Uint8Array(bytes);
+    const infoRelOffset = infoStart - segDataStart;
+    for (const sp of seekPositions) {
+      if (sp.value > infoRelOffset) {
+        if (!writeUintBE(work, sp.pos, sp.len, sp.value + infoDelta)) {
+          return blob; // Cannot safely update SeekHead offset width
+        }
+      }
+    }
+
+    const newSegSizeBytes = segSize.unknown
+      ? work.subarray(segSizePos, segSizePos + segSize.len)
+      : encodeVintSize(segSize.value + infoDelta, segSize.len);
+    const totalLen =
+      segSizePos +
+      newSegSizeBytes.length +
+      (infoSizePos - segDataStart) +
+      newInfoSizeBytes.length +
+      infoDataSize +
+      durElem.length +
+      (work.length - infoDataEnd);
+
+    const out = new Uint8Array(totalLen);
+    let o = 0;
+    out.set(work.subarray(0, segSizePos), o);
+    o += segSizePos;
+    out.set(newSegSizeBytes, o);
+    o += newSegSizeBytes.length;
+    out.set(work.subarray(segDataStart, infoSizePos), o);
+    o += infoSizePos - segDataStart;
+    out.set(newInfoSizeBytes, o);
+    o += newInfoSizeBytes.length;
+    out.set(work.subarray(infoDataStart, infoDataEnd), o);
+    o += infoDataSize;
+    out.set(durElem, o);
+    o += durElem.length;
+    out.set(work.subarray(infoDataEnd), o);
+
+    return new Blob([out], { type: outMime });
+  } catch {
+    return blob;
+  }
+}

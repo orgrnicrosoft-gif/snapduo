@@ -9,7 +9,7 @@ import {
   ZapOff,
 } from 'lucide-react';
 import type { CapturedDraft, Profile } from '../types';
-import { playUiSound, triggerHaptic, validateMediaFileSize } from '../lib/media';
+import { ensureWebmDuration, playUiSound, triggerHaptic, validateMediaFileSize } from '../lib/media';
 import { Avatar } from './Avatar';
 
 interface CameraViewProps {
@@ -374,8 +374,9 @@ export function CameraView({
     }
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop();
+    } else {
+      stopRecordingLoop();
     }
-    stopRecordingLoop();
     setRecording(false);
     setRecordProgress(0);
   }, [stopRecordingLoop]);
@@ -437,15 +438,21 @@ export function CameraView({
     };
     recorder.onstop = () => {
       stopRecordingLoop();
-      const dur = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      const blob = new Blob(chunksRef.current, { type: mime });
-      if (blob.size > 0) {
-        onCapture({
-          mediaType: 'video',
-          blob,
-          previewUrl: URL.createObjectURL(blob),
-          duration: dur,
-          source: 'camera',
+      const elapsedMs = Math.max(1000, Date.now() - startedAt);
+      const dur = Math.max(1, Math.round(elapsedMs / 1000));
+      const rawBlob = new Blob(chunksRef.current, { type: mime });
+      if (rawBlob.size > 0) {
+        const finalize = mime.includes('webm')
+          ? ensureWebmDuration(rawBlob, elapsedMs)
+          : Promise.resolve(rawBlob);
+        finalize.then((blob) => {
+          onCapture({
+            mediaType: 'video',
+            blob,
+            previewUrl: URL.createObjectURL(blob),
+            duration: dur,
+            source: 'camera',
+          });
         });
       }
     };

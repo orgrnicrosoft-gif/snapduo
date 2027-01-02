@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { MemoryItem, Profile } from '../types';
 import { resolveMediaUrl } from '../lib/backend';
-import { formatTimeShort, isGifMedia, triggerHaptic } from '../lib/media';
+import { ensureWebmDuration, formatTimeShort, isGifMedia, triggerHaptic } from '../lib/media';
 import { StatusCaptionBar } from './StatusCaptionBar';
 
 interface MemoriesViewProps {
@@ -124,7 +124,10 @@ export function MemoriesView({
     try {
       const res = await fetch(activeUrl);
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
-      const blob = await res.blob();
+      let blob = await res.blob();
+      if (activeItem.media_type === 'video' && (ext === 'webm' || blob.type.toLowerCase().includes('webm'))) {
+        blob = await ensureWebmDuration(blob);
+      }
 
       const isNativeCapacitor =
         typeof window !== 'undefined' &&
@@ -132,8 +135,9 @@ export function MemoriesView({
 
       // Inside Android Capacitor APK, try native Share sheet first so user can save directly to Gallery/Files
       if (isNativeCapacitor && typeof File !== 'undefined' && typeof navigator.share === 'function') {
+        const cleanType = (blob.type || '').split(';')[0].trim();
         const file = new File([blob], filename, {
-          type: blob.type || (activeItem.media_type === 'video' ? 'video/mp4' : 'image/jpeg'),
+          type: cleanType || (activeItem.media_type === 'video' ? (ext === 'mp4' ? 'video/mp4' : 'video/webm') : 'image/jpeg'),
         });
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
           try {
