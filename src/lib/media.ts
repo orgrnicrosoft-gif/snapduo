@@ -329,10 +329,25 @@ const EBML_ID_SEGMENT = 0x18538067;
 const EBML_ID_SEEKHEAD = 0x114d9b74;
 const EBML_ID_SEEK_POSITION = 0x53ac;
 const EBML_ID_INFO = 0x1549a966;
+const EBML_ID_TRACKS = 0x1654ae6b;
 const EBML_ID_TIMECODE_SCALE = 0x2ad7b1;
 const EBML_ID_DURATION = 0x4489;
 const EBML_ID_CUES = 0x1c53bb6b;
+const EBML_ID_TAGS = 0x1254c367;
+const EBML_ID_CHAPTERS = 0x1043a770;
+const EBML_ID_ATTACHMENTS = 0x1941a469;
 const EBML_ID_CLUSTER = 0x1f43b675;
+
+const SEGMENT_TOP_LEVEL_IDS = new Set([
+  EBML_ID_SEEKHEAD,
+  EBML_ID_INFO,
+  EBML_ID_TRACKS,
+  EBML_ID_CUES,
+  EBML_ID_TAGS,
+  EBML_ID_CHAPTERS,
+  EBML_ID_ATTACHMENTS,
+  EBML_ID_CLUSTER,
+]);
 const EBML_ID_CLUSTER_TIMECODE = 0xe7;
 const EBML_ID_SIMPLE_BLOCK = 0xa3;
 const EBML_ID_BLOCK_GROUP = 0xa0;
@@ -495,6 +510,25 @@ function measureWebmDurationMs(
         if (cPos >= elemEnd) break;
         continue;
       }
+    } else if (sz.unknown && SEGMENT_TOP_LEVEL_IDS.has(hdr.id)) {
+      let cPos = dataStart;
+      let jumped = false;
+      while (cPos < segEnd) {
+        const ch = readVintId(bytes, cPos);
+        if (!ch) break;
+        if (SEGMENT_TOP_LEVEL_IDS.has(ch.id)) {
+          pos = cPos;
+          jumped = true;
+          break;
+        }
+        const cs = readVintSize(bytes, cPos + ch.len);
+        if (!cs || cs.unknown) break;
+        const cEnd = Math.min(segEnd, cPos + ch.len + cs.len + cs.value);
+        if (cEnd <= cPos) break;
+        cPos = cEnd;
+      }
+      if (jumped) continue;
+      break;
     }
 
     if (sz.unknown || elemEnd <= pos) break;
@@ -571,6 +605,12 @@ export async function ensureWebmDuration(blob: Blob, fallbackDurationMs?: number
         while (iPos < elemEnd) {
           const ih = readVintId(bytes, iPos);
           if (!ih) break;
+          if (sz.unknown && SEGMENT_TOP_LEVEL_IDS.has(ih.id)) {
+            infoDataSize = iPos - dataStart;
+            infoSizeUnknown = false;
+            pos = iPos;
+            break;
+          }
           const is = readVintSize(bytes, iPos + ih.len);
           if (!is || is.unknown) break;
           const iDataStart = iPos + ih.len + is.len;
@@ -583,6 +623,9 @@ export async function ensureWebmDuration(blob: Blob, fallbackDurationMs?: number
             durDataLen = is.value;
           }
           iPos = iEnd;
+        }
+        if (sz.unknown && !infoSizeUnknown) {
+          continue;
         }
       } else if (hdr.id === EBML_ID_SEEKHEAD && !sz.unknown) {
         let sPos = dataStart;
@@ -634,7 +677,7 @@ export async function ensureWebmDuration(blob: Blob, fallbackDurationMs?: number
       }
     }
 
-    const measuredMs = measureWebmDurationMs(bytes, segDataStart, segEnd, timecodeScale);
+    const measuredMs = measureWebmDurationMs(bytes, infoDataStart + infoDataSize, segEnd, timecodeScale);
     const finalMs = measuredMs > 0 ? measuredMs : fallbackDurationMs || 0;
     if (!Number.isFinite(finalMs) || finalMs <= 0) return blob;
 

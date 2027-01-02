@@ -423,14 +423,24 @@ export function CameraView({
       }
     }
 
-    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-      ? 'video/webm;codecs=vp8,opus'
-      : MediaRecorder.isTypeSupported('video/mp4')
-      ? 'video/mp4'
-      : 'video/webm';
+    // Prefer MP4 (H.264/AAC) so downloaded stories & snaps play natively in Android Gallery / Photos / iOS
+    const candidateMimes = [
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4;codecs=avc1,mp4a.40.2',
+      'video/mp4',
+      'video/webm;codecs=vp8,opus',
+      'video/webm',
+    ];
+    const mime =
+      typeof MediaRecorder.isTypeSupported === 'function'
+        ? candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) || ''
+        : '';
 
-    const recorder = new MediaRecorder(recordStream, { mimeType: mime });
+    const recorder = mime
+      ? new MediaRecorder(recordStream, { mimeType: mime })
+      : new MediaRecorder(recordStream);
     recorderRef.current = recorder;
+    const isMp4 = (recorder.mimeType || mime).toLowerCase().includes('mp4');
 
     const startedAt = Date.now();
     recorder.ondataavailable = (ev) => {
@@ -440,9 +450,10 @@ export function CameraView({
       stopRecordingLoop();
       const elapsedMs = Math.max(1000, Date.now() - startedAt);
       const dur = Math.max(1, Math.round(elapsedMs / 1000));
-      const rawBlob = new Blob(chunksRef.current, { type: mime });
+      const actualMime = (recorder.mimeType || mime || 'video/webm').split(';')[0].trim().toLowerCase();
+      const rawBlob = new Blob(chunksRef.current, { type: actualMime });
       if (rawBlob.size > 0) {
-        const finalize = mime.includes('webm')
+        const finalize = actualMime.includes('webm')
           ? ensureWebmDuration(rawBlob, elapsedMs)
           : Promise.resolve(rawBlob);
         finalize.then((blob) => {
@@ -456,7 +467,12 @@ export function CameraView({
         });
       }
     };
-    recorder.start(200);
+    // Avoid timeslice for MP4 so the container writes a standard non-fragmented duration header
+    if (isMp4) {
+      recorder.start();
+    } else {
+      recorder.start(200);
+    }
 
     recordTimerRef.current = window.setInterval(() => {
       const elapsedSec = (Date.now() - startedAt) / 1000;
