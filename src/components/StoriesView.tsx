@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Download,
   Eye,
   Plus,
   Trash2,
@@ -83,12 +84,15 @@ export function StoriesView({
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
   const [captionExpanded, setCaptionExpanded] = useState(false);
-  const isPaused = paused || captionExpanded;
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadMsg, setDownloadMsg] = useState<string | null>(null);
+  const isPaused = paused || captionExpanded || downloadingId !== null;
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [dragY, setDragY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
+  const downloadMsgTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const holdStartRef = useRef<number>(0);
 
@@ -97,8 +101,71 @@ export function StoriesView({
     return () => {
       window.clearInterval(id);
       if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+      if (downloadMsgTimerRef.current) window.clearTimeout(downloadMsgTimerRef.current);
     };
   }, []);
+
+  const showDownloadMsg = (msg: string, ms = 1800) => {
+    setDownloadMsg(msg);
+    if (downloadMsgTimerRef.current) window.clearTimeout(downloadMsgTimerRef.current);
+    downloadMsgTimerRef.current = window.setTimeout(() => setDownloadMsg(null), ms);
+  };
+
+  const handleDownloadStory = async (story: Story, preResolvedUrl?: string | null) => {
+    if (downloadingId) return;
+    setDownloadingId(story.id);
+    setDownloadMsg(null);
+    const extMatch = story.media_path.split('?')[0].match(/\.([a-z0-9]+)$/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : story.media_type === 'video' ? 'webm' : 'jpg';
+    const filename = `duosnap-story-${story.id.slice(0, 6)}.${ext}`;
+
+    try {
+      const targetUrl = preResolvedUrl || (await resolveMediaUrl(story.media_path));
+      if (!targetUrl) throw new Error('Story media unavailable');
+      const res = await fetch(targetUrl);
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+
+      const isNativeCapacitor =
+        typeof window !== 'undefined' &&
+        Boolean((window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.());
+
+      // Inside Android Capacitor APK, try native Share sheet first so user can save directly to Gallery/Files
+      if (isNativeCapacitor && typeof File !== 'undefined' && typeof navigator.share === 'function') {
+        const file = new File([blob], filename, {
+          type: blob.type || (story.media_type === 'video' ? 'video/mp4' : 'image/jpeg'),
+        });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({ files: [file], title: filename });
+            showDownloadMsg('Ready to save!');
+            return;
+          } catch (shareErr) {
+            if (shareErr instanceof DOMException && shareErr.name === 'AbortError') {
+              return;
+            }
+          }
+        }
+      }
+
+      // Same-origin blob URL forces a true device download (browsers ignore `download` on cross-origin URLs)
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+      showDownloadMsg('Saved to Downloads');
+    } catch (err) {
+      showDownloadMsg(err instanceof Error ? err.message : 'Download failed', 2600);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   const requestDeleteConfirm = (storyId: string) => {
     setConfirmDeleteId(storyId);
@@ -317,33 +384,52 @@ export function StoriesView({
                           )}
                         </div>
                       </div>
-                      {isMine && (
-                        confirmDeleteId === s.id ? (
-                          <button
-                            type="button"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              setConfirmDeleteId(null);
-                              await onDeleteStory(s);
-                            }}
-                            className="px-2.5 py-1 rounded-full bg-red-600 text-white text-[11px] font-extrabold active:scale-95 transition"
-                          >
-                            Delete?
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              requestDeleteConfirm(s.id);
-                            }}
-                            className="p-2 text-zinc-500 hover:text-red-400"
-                            aria-label="Delete story"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={downloadingId !== null}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDownloadStory(s);
+                          }}
+                          className="p-2 text-zinc-400 hover:text-[#FFFC00] active:scale-90 transition disabled:opacity-50"
+                          title="Download story"
+                          aria-label="Download story"
+                        >
+                          {downloadingId === s.id ? (
+                            <div className="w-4 h-4 border-2 border-[#FFFC00] border-t-transparent rounded-full animate-spin" />
+                          ) : (
+                            <Download className="w-4 h-4" />
+                          )}
+                        </button>
+                        {isMine && (
+                          confirmDeleteId === s.id ? (
+                            <button
+                              type="button"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteId(null);
+                                await onDeleteStory(s);
+                              }}
+                              className="px-2.5 py-1 rounded-full bg-red-600 text-white text-[11px] font-extrabold active:scale-95 transition"
+                            >
+                              Delete?
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                requestDeleteConfirm(s.id);
+                              }}
+                              className="p-2 text-zinc-500 hover:text-red-400"
+                              aria-label="Delete story"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -351,6 +437,13 @@ export function StoriesView({
           </div>
         )}
       </div>
+
+      {/* Download toast (visible in both timeline & fullscreen viewer) */}
+      {downloadMsg && (
+        <div className="absolute top-[calc(var(--safe-top)+66px)] left-1/2 -translate-x-1/2 z-[60] px-3.5 py-1.5 rounded-full bg-zinc-900/95 border border-[#FFFC00]/50 text-[#FFFC00] text-xs font-extrabold shadow-xl animate-pop-in pointer-events-none">
+          {downloadMsg}
+        </div>
+      )}
 
       {/* Fullscreen Segmented Story Viewer */}
       {viewerQueue && activeStory && (
@@ -386,13 +479,30 @@ export function StoriesView({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setViewerQueue(null)}
-                className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadStory(activeStory, viewerUrl)}
+                  disabled={downloadingId !== null || !viewerUrl}
+                  className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition disabled:opacity-50"
+                  title="Download story"
+                  aria-label="Download story"
+                >
+                  {downloadingId === activeStory.id ? (
+                    <div className="w-4 h-4 border-2 border-[#FFFC00] border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewerQueue(null)}
+                  className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white"
+                  aria-label="Close story viewer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
           </div>
 

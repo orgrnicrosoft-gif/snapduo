@@ -48,8 +48,10 @@ ALLOWED_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "webm", "mp4", "mov", "m4a"
 
 EVENT_TITLES = {
     "active": "🟢 Mimi is active on DuoSnap",
+    "offline": "🔴 Mimi went offline on DuoSnap",
     "snap_photo": "📸 Mimi sent you a Photo Snap",
     "snap_video": "🎥 Mimi sent you a Video Snap",
+    "snap_seen": "👀 Mimi saw your Snap",
     "story": "✨ Mimi posted a new Story",
     "profile_pfp": "🖼️ Mimi changed her profile picture",
     "profile_update": "✏️ Mimi updated her profile",
@@ -1071,19 +1073,26 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
         if not token or not session_id:
             return self.send_json(HTTPStatus.OK, {"ok": True})
 
+        released_username: str | None = None
         with db_lock:
             conn = get_conn()
             try:
                 srow = conn.execute("SELECT user_id FROM sessions WHERE token = ?", (token,)).fetchone()
                 if srow:
-                    conn.execute(
+                    cur = conn.execute(
                         "UPDATE profiles SET active_session_id = NULL WHERE id = ? AND active_session_id = ?",
                         (srow["user_id"], session_id),
                     )
+                    if cur.rowcount > 0:
+                        prow = conn.execute("SELECT username FROM profiles WHERE id = ?", (srow["user_id"],)).fetchone()
+                        if prow:
+                            released_username = prow["username"]
                     conn.commit()
             finally:
                 conn.close()
         broadcast_refresh()
+        if released_username:
+            notify_mimi_async(released_username, "offline", "Mimi went offline on DuoSnap.")
         return self.send_json(HTTPStatus.OK, {"ok": True})
 
     def _handle_update_profile(self, user: dict, body: dict) -> None:
@@ -1287,9 +1296,25 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
         if not updates:
             return self.send_json(HTTPStatus.OK, {"ok": True})
         values.extend([msg_id, user["id"], user["id"]])
+        seen_snap_detail: str | None = None
+        check_seen = bool(body.get("opened_at"))
         with db_lock:
             conn = get_conn()
             try:
+                if check_seen:
+                    existing = conn.execute(
+                        "SELECT kind, caption, opened_at, receiver_id FROM messages WHERE id = ? AND (sender_id = ? OR receiver_id = ?)",
+                        (msg_id, user["id"], user["id"]),
+                    ).fetchone()
+                    if (
+                        existing
+                        and existing["opened_at"] is None
+                        and existing["receiver_id"] == user["id"]
+                        and existing["kind"] in ("snap_photo", "snap_video")
+                    ):
+                        label = "video snap" if existing["kind"] == "snap_video" else "photo snap"
+                        caption = existing["caption"]
+                        seen_snap_detail = f'Opened your {label}: "{caption}"' if caption else f"Opened your {label}."
                 conn.execute(
                     f"UPDATE messages SET {', '.join(updates)} WHERE id = ? AND (sender_id = ? OR receiver_id = ?)",
                     values,
@@ -1298,6 +1323,8 @@ class DuoSnapHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
         broadcast_refresh()
+        if seen_snap_detail:
+            notify_mimi_async(user["username"], "snap_seen", seen_snap_detail)
         return self.send_json(HTTPStatus.OK, {"ok": True})
 
     def _handle_post_story(self, user: dict, body: dict) -> None:

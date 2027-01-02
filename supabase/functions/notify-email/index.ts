@@ -18,8 +18,10 @@ const corsHeaders = {
 
 const EVENT_TITLES: Record<string, string> = {
   active: '🟢 Mimi is active on DuoSnap',
+  offline: '🔴 Mimi went offline on DuoSnap',
   snap_photo: '📸 Mimi sent you a Photo Snap',
   snap_video: '🎥 Mimi sent you a Video Snap',
+  snap_seen: '👀 Mimi saw your Snap',
   story: '✨ Mimi posted a new Story',
   profile_pfp: '🖼️ Mimi changed her profile picture',
   profile_update: '✏️ Mimi updated her profile',

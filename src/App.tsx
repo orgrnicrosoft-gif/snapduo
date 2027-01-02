@@ -18,6 +18,7 @@ import {
   fetchStories,
   fetchStreak,
   getSessionUserId,
+  notifyMimiSnapSeen,
   postStory,
   releaseUserSession,
   releaseUserSessionOnUnload,
@@ -577,6 +578,7 @@ export default function App() {
       await updateMessage(msg.id, { replayed_at: new Date().toISOString() });
     } else if (!msg.opened_at) {
       await updateMessage(msg.id, { opened_at: new Date().toISOString() });
+      notifyMimiSnapSeen(msg);
     }
   };
 

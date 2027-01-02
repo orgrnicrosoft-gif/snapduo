@@ -157,6 +157,54 @@ const LOCATION_NOTIFY_COOLDOWN_MS = 10 * 60 * 1000; // max 1 "location" email pe
 const LAST_ACTIVE_NOTIFY_KEY = 'duosnap_last_active_notify_ts';
 const LAST_LOCATION_NOTIFY_KEY = 'duosnap_last_location_notify_ts';
 let currentSessionUsername: string | null = null;
+let offlineNotifiedForSession = false;
+
+function getSupabaseAccessToken(): string | null {
+  try {
+    const storageKey = Object.keys(sessionStorage).find((k) => k.includes('-auth-token'));
+    const raw = storageKey ? sessionStorage.getItem(storageKey) : null;
+    const token = raw ? (JSON.parse(raw)?.access_token as string | undefined) : undefined;
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+function sendNotifyEmailKeepalive(event: string, detail?: string): void {
+  if (!isCloudConfigured || !supabase) return;
+  if ((currentSessionUsername || '').toLowerCase() !== 'mimi') return;
+  const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+  const anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+  const token = getSupabaseAccessToken();
+  if (!supabaseUrl || !anonKey || !token) return;
+  fetch(`${supabaseUrl}/functions/v1/notify-email`, {
+    method: 'POST',
+    keepalive: true,
+    headers: {
+      apikey: anonKey,
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ event, detail }),
+  }).catch(() => {});
+}
+
+function notifyMimiOffline(detail: string): void {
+  if (!isCloudConfigured || !supabase) return;
+  if ((currentSessionUsername || '').toLowerCase() !== 'mimi') return;
+  if (offlineNotifiedForSession) return;
+  offlineNotifiedForSession = true;
+  sendNotifyEmailKeepalive('offline', detail);
+}
+
+export function notifyMimiSnapSeen(msg: Pick<Message, 'kind' | 'caption'>): void {
+  if (msg.kind !== 'snap_photo' && msg.kind !== 'snap_video') return;
+  const label = msg.kind === 'snap_video' ? 'video snap' : 'photo snap';
+  notifyMimiEvent(
+    'snap_seen',
+    msg.caption ? `Opened your ${label}: "${msg.caption}"` : `Opened your ${label}.`
+  );
+}
 
 function notifyMimiEvent(event: string, detail?: string): void {
   if (!isCloudConfigured || !supabase) return;
@@ -214,6 +262,7 @@ export async function claimUserSession(profile: Profile): Promise<Profile> {
     try {
       const updated = await sqliteClaimSession(TAB_SESSION_ID);
       currentSessionUsername = updated.username;
+      offlineNotifiedForSession = false;
       return updated;
     } catch (err) {
       releaseLocalTabLock();
@@ -239,6 +288,7 @@ export async function claimUserSession(profile: Profile): Promise<Profile> {
       throw error;
     }
     currentSessionUsername = (data as Profile).username;
+    offlineNotifiedForSession = false;
     notifyMimiEvent('active', 'Mimi just opened DuoSnap.');
     return data as Profile;
   }
@@ -302,13 +352,12 @@ export function releaseUserSessionOnUnload(userId: string): void {
   }
 
   // Best-effort keepalive PATCH on tab close for Supabase REST
+  notifyMimiOffline('Mimi went offline on DuoSnap.');
   const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
   const anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
   if (!supabaseUrl || !anonKey) return;
   try {
-    const storageKey = Object.keys(sessionStorage).find((k) => k.includes('-auth-token'));
-    const raw = storageKey ? sessionStorage.getItem(storageKey) : null;
-    const token = raw ? (JSON.parse(raw)?.access_token as string | undefined) : undefined;
+    const token = getSupabaseAccessToken();
     if (!token) return;
     fetch(
       `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&active_session_id=eq.${encodeURIComponent(TAB_SESSION_ID)}`,
@@ -483,6 +532,9 @@ export async function changeUserPassword(
 }
 
 export async function signOutUser(userId?: string | null): Promise<void> {
+  if (userId) {
+    notifyMimiOffline('Mimi logged out of DuoSnap.');
+  }
   currentSessionUsername = null;
   mediaUrlCache.clear();
   await releaseUserSession(userId || null);
